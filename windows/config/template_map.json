@@ -1,0 +1,170 @@
+{
+  "$comment": "模板映射与业务规则 v0.3。表格改版时只改本文件，不动代码。",
+  "version": "0.3",
+  "source_template": "员工出差报销示例项目-2026.11.8.xlsx",
+  "sample_screenshots": {
+    "$comment": "样本来源：模板《发票及截图》页 6 张示例占位图。",
+    "count": 6,
+    "layouts": [
+      { "id": "rail12306", "name": "铁路12306 已开发票列表", "size": "1260x2720", "items_per_image": 2 },
+      { "id": "didi_invoice", "name": "滴滴 发票详情", "size": "1260x2720", "items_per_image": 1 },
+      { "id": "didi_hitch", "name": "滴滴顺风车 行程单", "size": "1763x982", "items_per_image": 2 }
+    ]
+  },
+  "sheets": {
+    "input": "样表（填写部分）",
+    "form": "出差报销单（自动生成）",
+    "detail": "报销明细",
+    "attach": "发票及截图",
+    "ignored": ["消费截图", "表1"]
+  },
+
+  "param_block": {
+    "$comment": "参数区：建在样表右侧空白列，所有出现项目名/部门/姓名的地方全部引用这里，实现只填一处。",
+    "anchor_cell": "BA1",
+    "rows": [
+      { "key": "project",   "label": "项目名称",       "cell": "BB1" },
+      { "key": "cost_dept", "label": "费用承担部门",   "cell": "BB2" },
+      { "key": "dept",      "label": "部门",           "cell": "BB3" },
+      { "key": "person",    "label": "姓名",           "cell": "BB4" },
+      { "key": "stage",     "label": "售前/售中/售后",  "cell": "BB5" }
+    ],
+    "bindings": { "D2": "=BB1", "G2": "=BB1", "D3": "=BB2", "B2": "=BB3", "B3": "=BB4", "O2": "=BB5" }
+  },
+
+  "input_sheet": {
+    "data_rows": { "first": 7, "last": 38 },
+    "total_row": 39,
+    "row_total_col": "AI",
+    "row_derived": {
+      "days":         { "col": "K", "formula": "=E{r}-B{r}" },
+      "hotel_amount": { "col": "M", "mode": "value", "$comment": "按笔累加，单笔已封顶 200，写数值不再用 =K*L" },
+      "meal_amount":  { "col": "R", "mode": "value", "$comment": "按规则算值写入 P/Q/R，可手动覆盖" }
+    }
+  },
+
+  "categories": [
+    { "key": "rail",  "name": "城际交通费", "name_col": "H",  "amount_col": "I",  "count_col": "J" },
+    { "key": "hotel", "name": "住宿费",     "name_col": null, "amount_col": "M",  "count_col": "N", "cap_per_item": 200, "mode": "per_item_sum" },
+    { "key": "meal",  "name": "误餐费",     "type_col": "O",  "times_col": "P", "unit_col": "Q", "amount_col": "R", "count_col": "S", "no_receipt_count": true },
+    { "key": "car",   "name": "汽车费用",   "name_col": "T",  "amount_col": "U",  "count_col": "V" },
+    { "key": "ent",   "name": "招待费",     "name_col": "W",  "amount_col": "X",  "count_col": "Y" },
+    { "key": "mat",   "name": "项目材料",   "name_col": "Z",  "amount_col": "AA", "count_col": "AB" },
+    { "key": "exp",   "name": "快递费",     "name_col": "AC", "amount_col": "AD", "count_col": "AE" },
+    { "key": "other", "name": "其他费用",   "name_col": "AF", "amount_col": "AG", "count_col": "AH" }
+  ],
+
+  "form_sheet": {
+    "$comment": "I12 在原件里是数字 0（类目名丢失），生成副本时补「项目材料」。",
+    "rows": [
+      { "form_row": 7,  "label": "城际交通费", "amount": "=样表!I39",  "count": "=样表!J39" },
+      { "form_row": 8,  "label": "住宿费",     "amount": "=样表!M39",  "count": "=样表!N39" },
+      { "form_row": 9,  "label": "误餐费",     "amount": "=样表!R39",  "count": "=样表!S39" },
+      { "form_row": 10, "label": "汽车费用",   "amount": "=样表!U39",  "count": "=样表!V39" },
+      { "form_row": 11, "label": "招待费",     "amount": "=样表!X39",  "count": "=样表!Y39" },
+      { "form_row": 12, "label": "项目材料",   "amount": "=样表!AA39", "count": "=样表!AB39", "fix_label": true },
+      { "form_row": 13, "label": "快递费",     "amount": "=样表!AD39", "count": "=样表!AE39" },
+      { "form_row": 14, "label": "其他费用",   "amount": "=样表!AG39", "count": "=样表!AH39" }
+    ],
+    "total_cell": "J15",
+    "total_upper_cell": "F15",
+    "upper_formula_kept": true
+  },
+
+  "detail_sheet": {
+    "header_row": 3,
+    "first_data_row": 4,
+    "columns": { "seq": "A", "content": "B", "memo": "C", "amount": "D", "project": "E" },
+    "project_ref": "=样表!BB1"
+  },
+
+  "attach_sheet": {
+    "$comment": "按现表版式：竖版手机截图 5 列网格（锚点 col 0/2/4/6/8），行距 15；横版行程单整行适配。",
+    "portrait": { "per_row": 5, "col_step": 2, "row_step": 15, "start_row": 0, "cells_w": 2, "cells_h": 15 },
+    "landscape": { "per_row": 1, "col_step": 0, "row_step": 10, "cells_w": 5, "cells_h": 9 },
+    "compress": { "max_edge_px": 1800, "jpeg_quality": 92, "keep_original": true }
+  },
+
+  "rules": {
+    "hotel": {
+      "cap_per_item": 200,
+      "mode": "per_item_then_sum",
+      "$comment": "住宿不一定每天都有，每次金额不同。每笔独立封顶 200，合计为各笔累加，不按天数推算。"
+    },
+    "meal_allowance": {
+      "currency": "CNY",
+      "full_day": 100,
+      "depart_tiers": [ { "before_min": 600, "value": 100 }, { "before_min": 840, "value": 80 }, { "before_min": 1440, "value": 40 } ],
+      "return_tiers": [ { "before_min": 600, "value": 20 },  { "before_min": 840, "value": 60 }, { "before_min": 1440, "value": 100 } ],
+      "same_day": "取 depart 档与 return 档中的较大值",
+      "overridable": true,
+      "count_col_value": 0
+    }
+  },
+
+  "ocr": {
+    "$comment": "入口统一为上传附件。一张图可含多笔：先切版式，再按该版式抽 N 笔，逐笔给用户勾选与改数。",
+    "layouts": [
+      {
+        "id": "rail12306",
+        "detect": ["已开发票", "待开发票", "乘车人", "票价"],
+        "items_per_image": "1..N",
+        "item_split": "以「订单号」为段落锚点，一段一笔；同订单号不同乘车人算不同笔",
+        "fields": {
+          "order_no": "订单号[:：]?\\s*([A-Z]{2}\\d{8})",
+          "passenger": "乘车人[:：]?\\s*([\\u4e00-\\u9fa5]{2,4})",
+          "train_no": "\\b([GDCZTK]\\d{3,4})\\b",
+          "dep_time": "\\b([0-2]\\d:[0-5]\\d)\\b",
+          "amount": "¥\\s*(\\d{1,5})(?!\\.\\d)",
+          "date": "乘车日期[:：]?\\s*(20\\d{2})年(\\d{1,2})月(\\d{1,2})日"
+        },
+        "amount_note": "票价为整数显示（¥28/¥62/¥34），按 .00 处理，禁止解析为 2.80",
+        "category": "rail"
+      },
+      {
+        "id": "didi_invoice",
+        "detect": ["发票详情", "发票金额", "发票状态", "公司税号"],
+        "items_per_image": 1,
+        "fields": {
+          "amount": "发票金额\\s*\\n?\\s*¥\\s*(\\d{1,6}(?:\\.\\d{1,2})?)",
+          "date": "申请时间\\s*\\n?\\s*(20\\d{2})\\.(\\d{1,2})\\.(\\d{1,2})",
+          "invoice_no": "发票号码[:：]?\\s*(\\d{18,20})"
+        },
+        "category": "car"
+      },
+      {
+        "id": "didi_hitch",
+        "detect": ["行程单", "顺风车", "共2笔行程", "里程"],
+        "items_per_image": "1..N",
+        "item_split": "表格每一行一笔，取「出发时间」「金额[元]」两列",
+        "fields": {
+          "total": "合计\\s*(\\d{1,6}(?:\\.\\d{1,2})?)\\s*元",
+          "row_amount": "([0-2]\\d:[0-5]\\d)\\s*周.\\s*[\\s\\S]{0,200}?(\\d{1,6}\\.\\d{2})\\s*$",
+          "row_date": "·\\s*行程起止日期[:：]?\\s*(20\\d{2})-(\\d{1,2})-(\\d{1,2})\\s*至"
+        },
+        "category": "car",
+        "check": "各行金额之和应等于合计；不等则标红要求人工确认"
+      }
+    ],
+    "generic_amount": [
+      "(?<!\\d)[¥￥]\\s*(\\d{1,6}(?:\\.\\d{1,2})?)",
+      "(?<!\\d)-\\s?(\\d{1,6}\\.\\d{2})",
+      "价税合计[^0-9]{0,12}(\\d{1,6}(?:\\.\\d{1,2})?)",
+      "票价[^0-9]{0,6}(\\d{1,6}(?:\\.\\d{1,2})?)"
+    ],
+    "dedupe": {
+      "$comment": "不能按金额去重：01 与 02 都出现 D5124 张三 ¥28。",
+      "rail_key": "order_no + passenger + train_no",
+      "didi_key": "invoice_no 或 (出发时间 + 金额)",
+      "file_key": "sha256",
+      "on_conflict": "标「疑似重复」，默认不勾选，允许用户手动勾上"
+    },
+    "edit_policy": "每笔的金额/类别/日期/张数都可改；改动值即为入账值，OCR 值另存 amount_ocr 供追溯"
+  },
+
+  "export": {
+    "xlsx_name": "{project}_台账_{date}.xlsx",
+    "pdf_name": "{project}_票据_{date}.pdf",
+    "zip_name": "{project}_报销_{date}.zip"
+  }
+}

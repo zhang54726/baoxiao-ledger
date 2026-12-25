@@ -1,0 +1,294 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#2f6bff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="报销台账">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>差旅报销台账 · 安卓版 v1.5.2</title>
+<link rel="stylesheet" href="style.css?v=19">
+</head>
+<body>
+
+<div class="top">
+  <div class="brand"><i></i>差旅报销台账 <span class="ver">v1.5.2</span></div>
+  <div class="proj">
+    <select id="projSel"></select>
+    <button class="btn sm" id="btnNew">+ 新建</button>
+    <button class="btn sm help" id="btnAbout">? 使用说明</button>
+  </div>
+</div>
+
+<div class="wrap" id="wrap" style="display:none">
+  <div class="col">
+
+    <div class="card">
+      <h3>① 项目参数 <span class="tag">只填这一处</span></h3>
+      <div class="body">
+        <div class="grid2">
+          <div class="f"><label><i class="dot"></i> 项目名称</label><input id="pName"></div>
+          <div class="f"><label><i class="dot"></i> 费用承担部门</label><input id="pCostDept"></div>
+          <div class="f"><label>部门</label><input id="pDept"></div>
+          <div class="f"><label>姓名</label><input id="pPerson"></div>
+          <div class="f"><label>阶段</label>
+            <select id="pStage"><option>售前</option><option>售中</option><option>售后</option></select>
+          </div>
+          <div class="f"><label>出差任务</label><input id="pTask" placeholder="留空 = 跟随项目名"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>② 行程段 <span class="tag">只用于算天数与餐补</span></h3>
+      <div class="body">
+        <div class="grid2">
+          <div class="f"><label>出发日期</label><input type="date" id="depDate"></div>
+          <div class="f"><label>出发时刻</label><input type="time" id="depTime"></div>
+          <div class="f"><label>回程日期</label><input type="date" id="arrDate"></div>
+          <div class="f"><label>到家时刻</label><input type="time" id="arrTime"></div>
+          <div class="f"><label>去程</label><input id="fromWhere" placeholder="成都东"></div>
+          <div class="f"><label>回程</label><input id="toWhere" placeholder="天津"></div>
+        </div>
+        <div class="trip-out">
+          <div class="kpi"><span>在外天数</span><b id="kDays">—</b></div>
+          <div class="kpi"><span>去程日餐补</span><b id="kDep">—</b></div>
+          <div class="kpi live"><span>餐补（可改）</span><b id="kMeal">—</b></div>
+        </div>
+        <div class="f" style="margin-top:9px">
+          <label>餐补手动覆盖（留空 = 自动）</label>
+          <input id="mealOverride" inputmode="decimal" placeholder="例 2300">
+        </div>
+        <div class="hint" id="mealHint" style="margin-top:6px">整日 100；出发 &lt;10→100 / 10–14→80 / ≥14→40；回程 &lt;10→20 / 10–14→60 / ≥14→100</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>③ 记一笔 <span class="tag">一张图一笔</span><span id="layoutTag" class="right"></span></h3>
+      <div class="body">
+        <div class="actions" style="gap:8px">
+          <button class="btn sm" id="btnPick">付款截图</button>
+          <button class="btn sm" id="btnInvoicePdf">发票 PDF</button>
+          <button class="btn sm" id="btnInvoiceImg">发票图片</button>
+          <button class="btn sm" id="btnCamera">拍照</button>
+          <span class="note" id="queueTip"></span>
+        </div>
+        <div class="ocrbanner" id="ocrBanner" hidden><i class="spin"></i>正在识别图片，识别完成后才能入账</div>
+        <div class="drop" id="drop" style="margin-top:9px;padding:12px">
+          <div class="sub">点这里也能选图 · 可多选，每张算一笔</div>
+        </div>
+        <input type="file" id="file" accept="image/*" multiple hidden>
+        <input type="file" id="camera" accept="image/*" capture="environment" hidden>
+        <input type="file" id="invoicePdf" accept="application/pdf" multiple hidden>
+        <input type="file" id="invoiceImg" accept="image/*" multiple hidden>
+
+        <div class="invbox" id="invBox" hidden>
+          <div class="invhead">已存发票 <b id="invCount">0</b> 张 <span class="invtag">只存档 · 不进流水、不计金额</span></div>
+          <div class="invstrip" id="invStrip"></div>
+        </div>
+
+        <div id="drafts"></div>
+        <div class="warnline" id="capWarn"></div>
+
+        <div class="actions" style="margin-top:10px">
+          <button class="btn" id="btnManual">+ 手动一行</button>
+          <button class="btn primary" id="btnAdd" style="flex:1">入账</button>
+          <button class="btn" id="btnClear">清空</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="col">
+    <div class="card">
+      <h3>④ 汇总 <span class="tag">8 类</span><span class="right" id="sumRight">—</span></h3>
+      <div class="body">
+        <div class="sum" id="sum"></div>
+        <div class="totalbar">
+          <div class="t">报销合计</div>
+          <div class="n" id="total">¥0.00</div>
+          <div class="c">报销 <b id="totalRows">0</b> 笔 · 截图 <b id="totalCount">0</b> 张 · 发票 <b id="totalInv">0</b> 张</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>⑤ 流水 <span class="tag">左右可滑</span>
+        <span class="right keep"><button class="btn sm" id="btnMerge">合并所选</button></span></h3>
+      <div class="tw">
+        <table class="flow">
+          <thead><tr><th style="width:26px"></th><th>#</th><th>日期</th><th>类别</th>
+            <th style="text-align:right">金额</th><th>张数</th><th>截图</th><th>摘要</th><th></th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>⑥ 报销单预览 <span class="tag">全部引用</span></h3>
+      <div class="body">
+        <div class="pv">
+          <div class="pv-h">出差旅费报销单</div>
+          <table>
+            <tr><td class="k">项目名称</td><td id="vProject">—</td><td class="k">费用承担部门</td><td id="vCostDept">—</td></tr>
+            <tr><td class="k">姓名 / 部门</td><td id="vPerson">—</td><td class="k">阶段</td><td id="vStage">—</td></tr>
+            <tr><td class="k">报销金额</td><td><b id="vTotal">¥0.00</b></td><td class="k">报销笔数</td><td id="vRows">0</td></tr>
+            <tr><td class="k">其中发票</td><td id="vInvoice">0 张</td><td class="k">截图</td><td id="vShot">0 张</td></tr>
+            <tr><td class="k">大写</td><td colspan="3" id="vUpper">—</td></tr>
+          </table>
+        </div>
+        <div class="projinv">
+          <div class="projinv-h">
+            <button class="btn sm" id="btnProjInv">本项目已存发票 <b id="projInvCount">0</b> 张</button>
+            <span class="note">点缩略图预览，右上角 × 删除</span>
+          </div>
+          <div class="projinv-list" id="projInvList"></div>
+        </div>
+        <div class="actions" style="margin-top:10px">
+          <button class="btn sm" id="btnPack">导出数据包</button>
+            <button class="btn sm" id="btnPackJson">导出 JSON</button>
+          <button class="btn sm" id="btnImport">导入数据包</button>
+          <button class="btn sm danger" id="btnDelete">删除本项目</button>
+          <input type="file" id="importFile" accept=".json,application/json" hidden>
+        </div>
+        <div class="note" id="pStore" style="margin-top:8px"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="bar" id="bar">
+  <div class="stat" id="barTip">数据只存在本机</div>
+  <button class="btn" id="btnPdf">A5 票据</button>
+  <button class="btn primary" id="btnXlsx">导出 Excel</button>
+</div>
+
+<div class="busy" id="busy" hidden><div class="busybox"><i class="spin"></i><b id="busyText">处理中…</b></div></div>
+
+<div class="verline"><span>差旅报销台账 v1.5.2 · 2026-12-07 · 作者 zjr</span></div>
+
+<div class="dlg" id="dlgAbout">
+  <div class="box about">
+    <h4>使用说明 · 关于</h4>
+    <div class="ab-first" id="aboutFirstTip" hidden>以后可以在右上角「? 使用说明」再次打开这里。</div>
+    <div class="ab-tabs">
+      <button class="ab-tab on" data-tab="guide">使用说明</button>
+      <button class="ab-tab" data-tab="log">更新日志</button>
+    </div>
+    <div class="ab-pane" id="paneGuide">
+      <div class="ab-hero">
+        <b>报销认「付款截图」，不认发票</b>
+        <p>一笔报销 = 一张付款截图，系统按截图识别金额和类别。发票只做存档，不进流水、不计金额；截图和发票可以分开传，先后顺序不限，也可以只传发票留档。</p>
+      </div>
+      <div class="ab-row"><span>版本</span><b>v1.5.2</b></div>
+      <div class="ab-row"><span>作者</span><b>zjr</b></div>
+      <div class="ab-row"><span>更新</span><b>2026-12-06</b></div>
+
+      <div class="ab-sec"><b>一、新建项目</b>
+        <p>顶部「+ 新建」填项目名称、费用承担部门、部门、姓名。每个项目的数据单独存放，互不影响。</p>
+      </div>
+      <div class="ab-sec"><b>二、项目参数与行程</b>
+        <p>① 项目参数只填这一处，导出的表会自动引用。② 行程段填出发/回程日期与时刻，系统据此算在外天数和餐补；餐补可手动覆盖。</p>
+      </div>
+      <div class="ab-sec"><b>三、记一笔 · 付款截图</b>
+        <ol>
+          <li>点「付款截图」或拖拽区，可一次选多张，每张生成一张卡片。</li>
+          <li>自动识别金额、日期、大类、子类；识别结果写在卡片底部，请核对后再入账。</li>
+          <li>金额不准可直接改；识别失败也能手填，不会丢卡片。</li>
+          <li>子类可选模板项，也可选「＋自定义」自己填。</li>
+          <li>卡片右侧可以左右滑，日期排在两个分类后面；删除按钮在下方提示行右侧。</li>
+          <li>识别中会显示橙色提示条，识别完成前「入账」不可点。</li>
+        </ol>
+      </div>
+      <div class="ab-sec"><b>四、记一笔 · 发票</b>
+        <ol>
+          <li>「发票 PDF」「发票图片」只存档，不单独记一笔。</li>
+          <li>上传后出现「已存发票」条，识别成功后显示消费概要+金额；右上角 × 可删除。</li>
+          <li>发票会随项目导出到 A5 票据 PDF 和数据包。</li>
+        </ol>
+      </div>
+      <div class="ab-sec"><b>五、入账与流水</b>
+        <ol>
+          <li>核对金额后点「入账」；只传了发票时点入账表示结束本批，不会要求金额。</li>
+          <li>流水里可直接改日期、大类、子类、金额、张数、摘要。</li>
+          <li>勾选两笔以上，点右上「合并所选」可并成一笔，截图会保留。</li>
+          <li>「截图」列显示这笔关联的缩略图，点开可左右翻页看合并后的多张。</li>
+        </ol>
+      </div>
+      <div class="ab-sec"><b>六、导出</b>
+        <ol>
+          <li>「导出 Excel」生成报销台账（样表、报销单、截图页）。</li>
+          <li>「A5 票据」把发票合成 A5 PDF。</li>
+          <li>「导出数据包」备份本项目全部记录和图片。</li>
+          <li>导出按项目分文件夹；桌面浏览器首次导出可选保存目录。</li>
+        </ol>
+      </div>
+    </div>
+    <div class="ab-pane" id="paneLog" hidden>
+      <ul class="changelog">
+        <li><b>v1.5.2</b> 使用说明去掉右上角 ×，只能点「知道了」关闭，返回键也不关。</li>
+        <li><b>v1.5.1</b> 返回键改由原生拦截；首次弹窗返回一律不关；主界面两次返回退出。</li>
+        <li><b>v1.5.0</b> 导出加处理中遮罩和分步提示；弹窗/大图右上角关闭按钮。</li>
+        <li><b>v1.4.1</b> 数据包 zip 里加入合并后的台账 Excel 和 A5 票据 PDF。</li>
+        <li><b>v1.4.0</b> 数据包默认导出 zip（data.json + images），另加「导出 JSON」；保存提示只显示文件名，不再撑宽页面；新建/切换项目刷新保存位置。</li>
+        <li><b>v1.3.9</b> 使用说明顶部加醒目提示；删除发票同时清批次和旧库；发票上传提示恢复。</li>
+        <li><b>v1.3.8</b> 修更新日志丢失；删除发票时同时清掉旧库记录，不再提示"已经存过"。</li>
+        <li><b>v1.3.7</b> 重复判断（截图/内容/发票）；未填金额整批拦截；多页 PDF 每页排 A5；发票 PDF 读文本层命名。</li>
+        <li><b>v1.3.6</b> 说明框与日期同宽；识别中禁止入账并显示橙色横幅；手机竖屏显示保存位置；横屏适配；Windows 端同步。</li>
+        <li><b>v1.3.5</b> 首次弹窗 10 秒；子类同宽、说明框缩短、删除按钮移到提示行；未填金额标红；修复流水缩略图点不开。</li>
+        <li><b>v1.3.4</b> 使用说明与更新日志分栏；首次安装/升级自动弹出并倒计时；大图压缩增强；合并后大图可翻页；发票识别排队；导出去掉多余页。</li>
+        <li><b>v1.3.3</b> 使用说明入口前置；合并保留截图；大图三级压缩；发票缩略图缩小。</li>
+        <li><b>v1.3.2</b> 上传兜底生成手填卡片；流水显示子类；合并按钮手机可见。</li>
+        <li><b>v1.3.1</b> 金额识别裁剪；发票预览名改概要+金额；详表按列排列。</li>
+        <li><b>v1.3.0</b> 接入 OCR；项目发票列表；汇总改截图口径。</li>
+        <li><b>v1.2.0</b> 记一笔整块横滑；子类自定义；项目数据隔离。</li>
+        <li><b>v1.1.0</b> 逐笔分行；明细对账；截图页 A5 两行多列。</li>
+      </ul>
+    </div>
+    <div class="row"><button class="btn primary" id="aboutClose">知道了</button></div>
+  </div>
+</div>
+
+<div class="dlg" id="dlgNew">
+  <div class="box">
+    <button class="boxclose" id="newCloseX" title="关闭">×</button>
+    <h4>新建项目</h4>
+    <div class="grid2">
+      <div class="f"><label>项目名称</label><input id="nName" placeholder="例：示例项目"></div>
+      <div class="f"><label>费用承担部门</label><input id="nCostDept" value="技术部"></div>
+      <div class="f"><label>部门</label><input id="nDept" value="技术部"></div>
+      <div class="f"><label>姓名</label><input id="nPerson" placeholder="例：张三"></div>
+    </div>
+    <div class="row">
+      <button class="btn" id="nCancel">取消</button>
+      <button class="btn primary" id="nOk">创建</button>
+    </div>
+  </div>
+</div>
+
+<div class="mask" id="mask">
+  <button class="mclose" id="maskClose" title="关闭">×</button>
+  <button class="mnav prev" id="maskPrev">‹</button>
+  <img id="maskImg" alt="">
+  <button class="mnav next" id="maskNext">›</button>
+  <div class="mcount" id="maskCount"></div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script src="lib/exceljs.min.js"></script>
+<script>
+/* 老 WebView 没有 Array.prototype.at / String.prototype.at，pdf.js 会用到 */
+if(!Array.prototype.at){Object.defineProperty(Array.prototype,"at",{value:function(n){n=Math.trunc(n)||0;if(n<0)n+=this.length;return this[n];},writable:true,configurable:true});}
+if(!String.prototype.at){Object.defineProperty(String.prototype,"at",{value:function(n){n=Math.trunc(n)||0;if(n<0)n+=this.length;return this[n];},writable:true,configurable:true});}
+</script>
+<script src="lib/jszip.min.js"></script>
+<script src="lib/pdf-lib.min.js"></script>
+<script src="lib/pdf.min.js"></script>
+<script src="export.js?v=19"></script>
+<script src="vendor/ort.min.js"></script>
+<script src="ocr.js?v=19"></script>
+<script src="app.js?v=19"></script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+# Build outputs / dependency caches
+**/build/
+**/.gradle/
+**/.hvigor/
+**/node_modules/
+**/oh_modules/
+**/__pycache__/
+**/.idea/
+*.pyc
+local.properties
+
+# Local temporary workspaces
+_tmp/
+
+# Local private working material (never publish)
+archive/
+docs/
+tools/
+releases/
+README_DEV.md
+AGENTS.md
+**/HANDOFF.md
+**/BUILD.md
+windows/README.md
+android/README.md
+harmony/README.md

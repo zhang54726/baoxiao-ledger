@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "差旅报销台账鸿蒙版"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "差旅报销台账"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "差旅报销台账"
+    }
+  ]
+}
