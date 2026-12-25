@@ -20,10 +20,10 @@
 
 | 平台 | 版本 | 下载文件 | 系统要求 |
 |---|---|---|---|
-| Windows | v1.6.0 | `差旅报销台账_便携版_含识别.zip`（含 OCR） | Windows 10/11 x64；Win7 见兼容版 |
-| Windows 7 兼容版 | v1.6.0 | `差旅报销台账_Win7兼容版.zip` | Windows 7 SP1 x64 |
-| Android | v1.5.2 | `差旅报销台账_安卓_v1.5.2.apk` | 最低 API 22（Android 5.1）；建议 Android 8.0 及以上 |
-| HarmonyOS | v1.5.2 | `差旅报销台账_鸿蒙_v1.5.2_unsigned.hap`（未签名） | HarmonyOS NEXT / API 26 目标版本 |
+| Windows | v1.6.0 | `baoxiao_windows_v1.6.0_portable_with_ocr.zip`（含 OCR） | Windows 10/11 x64；Win7 见兼容版 |
+| Windows 7 兼容版 | v1.6.0 | `baoxiao_windows_v1.6.0_win7.zip` | Windows 7 SP1 x64 |
+| Android | v1.5.2 | `baoxiao_android_v1.5.2.apk` | 最低 API 22（Android 5.1）；建议 Android 8.0 及以上 |
+| HarmonyOS | v1.5.2 | `baoxiao_harmony_v1.5.2_unsigned.hap`（未签名） | HarmonyOS NEXT / API 26 目标版本 |
 
 ### Windows
 
@@ -43,7 +43,7 @@
 **关于未签名 HAP：**
 
 Releases 中的鸿蒙安装包是未签名 HAP（文件名带 `unsigned`）。仓库只提供源码和未签名构建产物，签名由使用者用个人华为开发者账号完成。
-- **模拟器**：可在 DevEco Studio 的 Device Manager 中将 HAP 拖入模拟器，或使用命令 `hdc install 差旅报销台账_鸿蒙_v1.5.2_unsigned.hap`。
+- **模拟器**：可在 DevEco Studio 的 Device Manager 中将 HAP 拖入模拟器，或使用命令 `hdc install baoxiao_harmony_v1.5.2_unsigned.hap`。
 - **鸿蒙真机**：系统只安装已签名应用，未签名 HAP 需先签名：
   1. **侧载/自签工具**：使用 Auto-Installer（小白调试助手）、DevEco Testing 等工具，手机开启「开发者模式」和「USB 调试」，在工具中登录华为账号，选择 HAP 完成签名并安装。部分签名服务需要中国大陆网络；自签名证书有有效期，到期后重新签名安装。
   2. **DevEco Studio 自动签名（推荐）**：用 DevEco Studio 打开仓库中的 `harmony/` 工程，连接已开启开发者模式和 USB 调试的鸿蒙手机；进入 **File → Project Structure → Signing Configs**，登录华为账号并勾选 **Automatically generate signature**，然后点击 **Run**，由 DevEco 完成签名并安装。
