@@ -10,13 +10,14 @@
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="icon" type="image/png" href="/static/icon-192.png">
 <title>差旅报销台账</title>
-<link rel="stylesheet" href="/static/style.css?v=7">
+<link rel="stylesheet" href="/static/style.css?v=8">
 </head>
 <body>
 
 <div class="top">
-  <div class="brand"><i></i>差旅报销台账 <span class="ver">v1.6.0</span></div>
+<div class="brand"><i></i>差旅报销台账 <span class="ver">v1.6.1</span></div>
   <div class="proj">
     <select id="projSel"></select>
     <button class="btn sm" id="btnNew">+ 新建项目</button>
@@ -194,7 +195,7 @@
 
 <div class="bar">
   <div class="stat" id="stat">未选择项目</div>
-  <span class="verline">v1.6.0 · 2026-12-21</span>
+  <span class="verline">v1.6.1 · 2026-12-26</span>
   <button class="btn" id="btnBuild">写入 Excel</button>
         <button class="btn" id="btnPdf">导出 A5 票据</button>
         <button class="btn" id="btnJson">导出 JSON</button>
@@ -227,9 +228,9 @@
       <button class="ab-tab" data-tab="log">更新日志</button>
     </div>
     <div class="ab-pane" id="paneGuide">
-      <div class="ab-row"><span>版本</span><b>v1.6.0</b></div>
+      <div class="ab-row"><span>版本</span><b>v1.6.1</b></div>
       <div class="ab-row"><span>作者</span><b>zjr</b></div>
-      <div class="ab-row"><span>更新</span><b>2026-12-21</b></div>
+      <div class="ab-row"><span>更新</span><b>2026-12-26</b></div>
       <div class="ab-sec"><b>一、新建项目</b><p>顶部「+ 新建项目」填项目名称、费用承担部门、部门、姓名。每个项目一个文件夹，数据互不影响。</p></div>
       <div class="ab-sec"><b>二、项目参数与行程</b><p>项目参数只填这一处；行程段填出发/回程日期与时刻，系统算天数和餐补，餐补可手动覆盖。</p></div>
       <div class="ab-sec"><b>三、记一笔</b>
@@ -257,6 +258,7 @@
     </div>
     <div class="ab-pane" id="paneLog" hidden>
       <ul class="changelog">
+        <li><b>v1.6.1</b> 启用全新品牌应用图标：台账卡片 + 纸飞机 + 金色完成勾章；同步网页图标、浏览器页签图标、可执行文件/任务栏图标。</li>
         <li><b>v1.6.0</b> Excel 发票及截图页改用 twoCellAnchor（和安卓版一致），排除发票只放付款截图，A5 横竖区域自动缩放。</li>
         <li><b>v1.5.9</b> 首次启动页面才自动弹说明并倒计时；之后打开不强制；exe 目录附使用说明.txt。</li>
         <li><b>v1.5.8</b> 修「导出 A5 票据」报 saveBlobResponse is not defined（按钮移回作用域内）。</li>
@@ -293,7 +295,7 @@ window.addEventListener("error", function(e){
   if (el) el.textContent = "页面脚本出错：" + (e.message || "未知") + "（按 Ctrl+Shift+R 强刷一次）";
 });
 </script>
-<script src="/static/app.js?v=7"></script>
+<script src="/static/app.js?v=8"></script>
 <div class="busy" id="busy" hidden><div class="busybox"><i class="spin"></i><b id="busyText">处理中…</b></div></div>
 </body>
 </html>

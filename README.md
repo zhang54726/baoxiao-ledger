@@ -4,7 +4,7 @@
 
 - 作者：zjr
 - 支持平台：Windows、Android、HarmonyOS
-- 当前版本：Windows v1.6.0 / Android v1.5.2 / HarmonyOS v1.5.2
+- 当前版本：Windows v1.6.1 / Android v1.5.3 / HarmonyOS v1.5.3
 
 ## 一、软件简介
 
@@ -20,10 +20,10 @@
 
 | 平台 | 版本 | 下载文件 | 系统要求 |
 |---|---|---|---|
-| Windows | v1.6.0 | `baoxiao_windows_v1.6.0_portable_with_ocr.zip`（含 OCR） | Windows 10/11 x64；Win7 见兼容版 |
-| Windows 7 兼容版 | v1.6.0 | `baoxiao_windows_v1.6.0_win7.zip` | Windows 7 SP1 x64 |
-| Android | v1.5.2 | `baoxiao_android_v1.5.2.apk` | 最低 API 22（Android 5.1）；建议 Android 8.0 及以上 |
-| HarmonyOS | v1.5.2 | `baoxiao_harmony_v1.5.2_unsigned.hap`（未签名） | HarmonyOS NEXT / API 26 目标版本 |
+| Windows | v1.6.1 | `baoxiao_windows_v1.6.1_portable_with_ocr.zip`（含 OCR） | Windows 10/11 x64；Win7 见兼容版 |
+| Windows 7 兼容版 | v1.6.1 | `baoxiao_windows_v1.6.1_win7.zip` | Windows 7 SP1 x64 |
+| Android | v1.5.3 | `baoxiao_android_v1.5.3.apk` | 最低 API 22（Android 5.1）；建议 Android 8.0 及以上 |
+| HarmonyOS | v1.5.3 | `baoxiao_harmony_v1.5.3_unsigned.hap`（未签名） | HarmonyOS NEXT / API 26 目标版本 |
 
 ### Windows
 
@@ -43,13 +43,13 @@
 **关于未签名 HAP：**
 
 Releases 中的鸿蒙安装包是未签名 HAP（文件名带 `unsigned`）。仓库只提供源码和未签名构建产物，签名由使用者用个人华为开发者账号完成。
-- **模拟器**：可在 DevEco Studio 的 Device Manager 中将 HAP 拖入模拟器，或使用命令 `hdc install baoxiao_harmony_v1.5.2_unsigned.hap`。
+- **模拟器**：可在 DevEco Studio 的 Device Manager 中将 HAP 拖入模拟器，或使用命令 `hdc install baoxiao_harmony_v1.5.3_unsigned.hap`。
 - **鸿蒙真机**：系统只安装已签名应用，未签名 HAP 需先签名：
   1. **侧载/自签工具**：使用 Auto-Installer（小白调试助手）、DevEco Testing 等工具，手机开启「开发者模式」和「USB 调试」，在工具中登录华为账号，选择 HAP 完成签名并安装。部分签名服务需要中国大陆网络；自签名证书有有效期，到期后重新签名安装。
   2. **DevEco Studio 自动签名（推荐）**：用 DevEco Studio 打开仓库中的 `harmony/` 工程，连接已开启开发者模式和 USB 调试的鸿蒙手机；进入 **File → Project Structure → Signing Configs**，登录华为账号并勾选 **Automatically generate signature**，然后点击 **Run**，由 DevEco 完成签名并安装。
   3. **官方 hap-sign-tool**：已具备个人签名材料时，使用自己的 `.p12` 密钥库、`.cer` 调试证书和 `.p7b` 调试 Profile，通过 `hap-sign-tool` 的 `sign-app` 命令签名后再用 `hdc install` 安装。Profile 中的包名需与 HAP 的 `com.example.baoxiao` 一致，并包含目标设备的 UDID。
 
-当前 HAP 使用 `bundleName: com.example.baoxiao`，版本 `1.5.2`，目标 SDK HarmonyOS 26.0.0（API 26）。仓库不包含任何签名证书、私钥或华为账号信息。
+当前 HAP 使用 `bundleName: com.example.baoxiao`，版本 `1.5.3`，目标 SDK HarmonyOS 26.0.0（API 26）。仓库不包含任何签名证书、私钥或华为账号信息。
 
 ## 三、使用说明
 
@@ -141,6 +141,23 @@ Releases 中的鸿蒙安装包是未签名 HAP（文件名带 `unsigned`）。�
 等待处理完成提示；大图片会在上传时自动压缩，导出数据包会按顺序生成 Excel、票据 PDF 和 zip。
 
 ## 五、更新日志
+
+### 鸿蒙版 v1.5.3（2026-12-26）
+
+- 屏幕旋转改为跟随系统「旋转锁定」：解锁时可随设备自由旋转，锁定时保持固定方向。
+- 修复打开应用后忽略系统旋转锁定、仍随传感器自由旋转的问题。
+- 启用全新品牌应用图标：台账卡片 + 纸飞机 + 金色完成勾章；同步应用图标、启动图标与页面图标。
+
+### Android 版 v1.5.3（2026-12-26）
+
+- 启用全新品牌应用图标，同步安卓启动器图标、圆形/自适应图标、启动画面和网页图标。
+- 统一 APK 版本元数据为 `versionName 1.5.3 / versionCode 1005003`。
+- 页面标题、关于页版本与更新日志同步。
+
+### Windows 版 v1.6.1（2026-12-26）
+
+- 启用全新品牌应用图标：台账卡片 + 纸飞机 + 金色完成勾章。
+- 同步网页图标、浏览器页签图标、PWA 清单与可执行文件/任务栏图标。
 
 ### 鸿蒙版 v1.5.2（2026-12-22）
 

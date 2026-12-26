@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -8,13 +8,14 @@
 <meta name="apple-mobile-web-app-title" content="报销台账">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
-<title>差旅报销台账 · 安卓版 v1.5.2</title>
-<link rel="stylesheet" href="style.css?v=19">
+<link rel="icon" type="image/png" href="icon-192.png">
+<title>差旅报销台账 · 安卓版 v1.5.3</title>
+<link rel="stylesheet" href="style.css?v=20">
 </head>
 <body>
 
 <div class="top">
-  <div class="brand"><i></i>差旅报销台账 <span class="ver">v1.5.2</span></div>
+  <div class="brand"><i></i>差旅报销台账 <span class="ver">v1.5.3</span></div>
   <div class="proj">
     <select id="projSel"></select>
     <button class="btn sm" id="btnNew">+ 新建</button>
@@ -167,7 +168,7 @@
 
 <div class="busy" id="busy" hidden><div class="busybox"><i class="spin"></i><b id="busyText">处理中…</b></div></div>
 
-<div class="verline"><span>差旅报销台账 v1.5.2 · 2026-12-07 · 作者 zjr</span></div>
+<div class="verline"><span>差旅报销台账 v1.5.3 · 2026-12-26 · 作者 zjr</span></div>
 
 <div class="dlg" id="dlgAbout">
   <div class="box about">
@@ -182,9 +183,9 @@
         <b>报销认「付款截图」，不认发票</b>
         <p>一笔报销 = 一张付款截图，系统按截图识别金额和类别。发票只做存档，不进流水、不计金额；截图和发票可以分开传，先后顺序不限，也可以只传发票留档。</p>
       </div>
-      <div class="ab-row"><span>版本</span><b>v1.5.2</b></div>
+      <div class="ab-row"><span>版本</span><b>v1.5.3</b></div>
       <div class="ab-row"><span>作者</span><b>zjr</b></div>
-      <div class="ab-row"><span>更新</span><b>2026-12-06</b></div>
+      <div class="ab-row"><span>更新</span><b>2026-12-26</b></div>
 
       <div class="ab-sec"><b>一、新建项目</b>
         <p>顶部「+ 新建」填项目名称、费用承担部门、部门、姓名。每个项目的数据单独存放，互不影响。</p>
@@ -228,6 +229,7 @@
     </div>
     <div class="ab-pane" id="paneLog" hidden>
       <ul class="changelog">
+        <li><b>v1.5.3</b> 启用全新品牌应用图标：台账卡片 + 纸飞机 + 金色完成勾章；同步安卓启动器图标、自适应图标、启动画面和网页图标。</li>
         <li><b>v1.5.2</b> 使用说明去掉右上角 ×，只能点「知道了」关闭，返回键也不关。</li>
         <li><b>v1.5.1</b> 返回键改由原生拦截；首次弹窗返回一律不关；主界面两次返回退出。</li>
         <li><b>v1.5.0</b> 导出加处理中遮罩和分步提示；弹窗/大图右上角关闭按钮。</li>
@@ -286,9 +288,9 @@ if(!String.prototype.at){Object.defineProperty(String.prototype,"at",{value:func
 <script src="lib/jszip.min.js"></script>
 <script src="lib/pdf-lib.min.js"></script>
 <script src="lib/pdf.min.js"></script>
-<script src="export.js?v=19"></script>
+<script src="export.js?v=20"></script>
 <script src="vendor/ort.min.js"></script>
-<script src="ocr.js?v=19"></script>
-<script src="app.js?v=19"></script>
+<script src="ocr.js?v=20"></script>
+<script src="app.js?v=20"></script>
 </body>
 </html>

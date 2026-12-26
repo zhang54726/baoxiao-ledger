@@ -1,13 +1,13 @@
 "use strict";
 
 /* ============================================================
-   差旅报销台账 · 鸿蒙 HAP 版（基于手机版 v1.5.2）
+   差旅报销台账 · 鸿蒙 HAP 版（基于手机版 v1.5.2，鸿蒙版 v1.5.3）
    数据全部存在本机 IndexedDB：不上传、不联网。
    ============================================================ */
 
 const DB_NAME = "baoxiao_v1";
 const DB_VER = 3;
-const APP_VERSION = "1.5.2";
+const APP_VERSION = "1.5.3";
 const MAX_EDGE = 1800;
 const JPEG_Q = 0.92;
 const HOTEL_CAP = 200;
