@@ -1,11 +1,33 @@
 /* ============================================================
-   离线 OCR：PP-OCRv4 识别模型（onnxruntime-web）
-   只做"识别文字行"，不做检测框——手机截图版面规整，
-   用投影切行 + 切列比跑检测模型更稳、更快、代码更少。
+   离线 OCR：PP-OCRv5 mobile（det + cls + rec，ONNX Runtime Web）
+   - det：DBNet 概率图 → 连通域/凸包/最小外接矩形 → unclip → 透视矫正裁切
+   - cls：文本行 0°/180° 方向分类（超过阈值才翻转）
+   - rec：PP-OCRv5 mobile 识别 + CTC 贪心解码
+   输入的图片先做检测缩放（最长边 960），再按检测框裁切做方向分类与识别。
+   输出 items（带四点坐标）、lines（按视觉行合并，兼容原解析规则）、text。
+   算法名称与后处理思路参考 PaddleOCR / PaddleOCR.js（Apache-2.0）。
    ============================================================ */
 window.OCR = (function () {
   const REC_H = 48;
-  let sess = null, charset = null, loading = null;
+  const REC_BASE_W = 320;
+  const REC_MAX_W = 3200;
+  const DET_LIMIT = 960;
+  const DET_THRESH = 0.30;
+  const DET_BOX_THRESH = 0.60;
+  const DET_UNCLIP = 1.5;
+  const DET_MIN_SIDE = 3;
+  const CLS_W = 192, CLS_H = 48, CLS_THRESH = 0.90;
+  const CLS_MEAN = 0.5, CLS_STD = 0.5;
+  const DET_MEAN = [0.485, 0.456, 0.406], DET_STD = [0.229, 0.224, 0.225], DET_SCALE = 1 / 255;
+  const REC_MEAN = 0.5, REC_STD = 0.5, REC_SCALE = 1 / 255;
+  let detSess = null, recSess = null, clsSess = null, charDict = null;
+  let loading = null;
+
+  async function fetchModel(path) {
+    const r = await fetch(path);
+    if (!r.ok) throw new Error("模型文件读不到：" + path);
+    return new Uint8Array(await r.arrayBuffer());
+  }
 
   async function load() {
     if (loading) return loading;
@@ -14,189 +36,421 @@ window.OCR = (function () {
       ort.env.wasm.wasmPaths = "vendor/";
       ort.env.wasm.numThreads = 1;
       if (ort.env.logLevel) ort.env.logLevel = "error";
-      const resp = await fetch("models/ch_PP-OCRv4_rec_infer.onnx");
-      if (!resp.ok) throw new Error("模型文件读不到");
-      const buf = await resp.arrayBuffer();
-      sess = await ort.InferenceSession.create(buf, { executionProviders: ["wasm"] });
-      const meta = (sess.modelMetadata && sess.modelMetadata.customMetadata) || {};
-      let raw = meta.character || "";
-      /* onnxruntime-web 拿不到模型 metadata 时，读随包带的字符表 */
-      if (!raw) {
-        try {
-          const cr = await fetch("models/rec_charset.txt");
-          if (cr.ok) raw = await cr.text();
-        } catch (e) { /* 忽略，下面统一报错 */ }
-      }
-      if (!raw) throw new Error("模型缺少字符表");
-      raw = raw.replace(/\r/g, "");
-      charset = ["blank", ...raw.split("\n"), " "];
+      const [detBuf, recBuf, clsBuf, dictText] = await Promise.all([
+        fetchModel("models/ppocrv5_det.onnx"),
+        fetchModel("models/ppocrv5_rec.onnx"),
+        fetchModel("models/ppocr_cls.onnx"),
+        fetch("models/ppocrv5_dict.txt").then(r => {
+          if (!r.ok) throw new Error("字典文件读不到");
+          return r.text();
+        })
+      ]);
+      const opts = { executionProviders: ["wasm"] };
+      detSess = await ort.InferenceSession.create(detBuf, opts);
+      recSess = await ort.InferenceSession.create(recBuf, opts);
+      clsSess = await ort.InferenceSession.create(clsBuf, opts);
+      const dict = dictText.replace(/\r/g, "").split("\n");
+      if (dict.length && dict[dict.length - 1] === "") dict.pop();
+      /* PaddleOCR CTCLabelDecode：blank 占第 0 类，字符表后补一个空格 */
+      charDict = dict.concat([" "]);
       return true;
     })();
     return loading;
   }
 
-  /* ---------- 灰度 + 大津法二值 ---------- */
-  function grayOf(canvas) {
-    const w = canvas.width, h = canvas.height;
-    const d = canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, w, h).data;
-    const g = new Uint8Array(w * h);
-    const hist = new Uint32Array(256);
-    for (let i = 0, p = 0; i < d.length; i += 4, p++) {
-      const v = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) | 0;
-      g[p] = v; hist[v]++;
+  /* ------------------------------------------------ geometry helpers */
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function dist(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]); }
+  function cross(o, a, b) { return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]); }
+
+  function convexHull(points) {
+    if (points.length <= 2) return points.slice();
+    const p = points.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const uniq = [];
+    for (const it of p) {
+      if (!uniq.length || it[0] !== uniq[uniq.length - 1][0] || it[1] !== uniq[uniq.length - 1][1]) uniq.push(it);
     }
-    let total = w * h, sum = 0;
-    for (let i = 0; i < 256; i++) sum += i * hist[i];
-    let sumB = 0, wB = 0, best = 0, thr = 128;
-    for (let t = 0; t < 256; t++) {
-      wB += hist[t]; if (!wB) continue;
-      const wF = total - wB; if (!wF) break;
-      sumB += t * hist[t];
-      const mB = sumB / wB, mF = (sum - sumB) / wF;
-      const between = wB * wF * (mB - mF) * (mB - mF);
-      if (between > best) { best = between; thr = t; }
+    if (uniq.length <= 2) return uniq;
+    const lower = [];
+    for (const it of uniq) {
+      while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], it) <= 0) lower.pop();
+      lower.push(it);
     }
-    const dark = new Uint8Array(w * h);
-    for (let p = 0; p < g.length; p++) dark[p] = g[p] <= thr ? 1 : 0;
-    return { dark, w, h };
+    const upper = [];
+    for (let i = uniq.length - 1; i >= 0; i--) {
+      const it = uniq[i];
+      while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], it) <= 0) upper.pop();
+      upper.push(it);
+    }
+    lower.pop(); upper.pop();
+    return lower.concat(upper);
   }
 
-  /* ---------- 投影切行 ---------- */
-  function rowsOf(dark, w, h) {
-    const rows = [];
-    const minInk = Math.max(2, Math.round(w * 0.004));
-    for (let y = 0; y < h; y++) {
-      let c = 0;
-      for (let x = 0; x < w; x++) if (dark[y * w + x]) c++;
-      rows.push(c);
-    }
-    const bands = [];
-    let start = -1;
-    for (let y = 0; y < h; y++) {
-      const on = rows[y] >= minInk;
-      if (on && start < 0) start = y;
-      if (!on && start >= 0) {
-        if (y - start >= 10) bands.push([start, y]);
-        start = -1;
+  function orderQuad(pts) {
+    const p = pts.slice().sort((a, b) => a[0] - b[0]);
+    let ia, ib, ic, id;
+    if (p[1][1] > p[0][1]) { ia = 0; id = 1; } else { ia = 1; id = 0; }
+    if (p[3][1] > p[2][1]) { ib = 2; ic = 3; } else { ib = 3; ic = 2; }
+    return [p[ia], p[ib], p[ic], p[id]];
+  }
+
+  /* 旋转矩形（中心、u/v 单位轴、宽高） */
+  function rotatedCorners(cx, cy, ux, uy, vx, vy, w, h) {
+    const hw = w / 2, hh = h / 2;
+    return [
+      [cx - ux * hw - vx * hh, cy - uy * hw - vy * hh],
+      [cx + ux * hw - vx * hh, cy + uy * hw - vy * hh],
+      [cx + ux * hw + vx * hh, cy + uy * hw + vy * hh],
+      [cx - ux * hw + vx * hh, cy - uy * hw + vy * hh]
+    ];
+  }
+
+  function minAreaRect(hull) {
+    let best = null;
+    for (let i = 0; i < hull.length; i++) {
+      const p = hull[i], q = hull[(i + 1) % hull.length];
+      const ex = q[0] - p[0], ey = q[1] - p[1];
+      const len = Math.hypot(ex, ey);
+      if (len < 1e-6) continue;
+      const ux = ex / len, uy = ey / len, vx = -uy, vy = ux;
+      let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+      for (const h of hull) {
+        const du = h[0] * ux + h[1] * uy, dv = h[0] * vx + h[1] * vy;
+        if (du < minU) minU = du; if (du > maxU) maxU = du;
+        if (dv < minV) minV = dv; if (dv > maxV) maxV = dv;
+      }
+      const w = maxU - minU, h = maxV - minV, area = w * h;
+      if (!best || area < best.area) {
+        const cu = (minU + maxU) / 2, cv = (minV + maxV) / 2;
+        best = {
+          area, w, h, ux, uy, vx, vy,
+          cx: cu * ux + cv * vx, cy: cu * uy + cv * vy
+        };
       }
     }
-    if (start >= 0 && h - start >= 10) bands.push([start, h]);
-    return bands;
+    return best;
   }
 
-  /* ---------- 一行的列切分 ---------- */
-  function cellsOf(dark, w, y0, y1) {
-    const segs = [];
-    let start = -1, gap = 0;
-    const gapLimit = Math.max(10, Math.round(w * 0.012));
-    for (let x = 0; x < w; x++) {
-      let ink = 0;
-      for (let y = y0; y < y1; y++) if (dark[y * w + x]) ink++;
-      if (ink > 0) {
-        if (start < 0) start = x;
-        gap = 0;
-      } else if (start >= 0) {
-        gap++;
-        if (gap >= gapLimit) {
-          if (x - gap - start >= 6) segs.push([start, x - gap]);
-          start = -1; gap = 0;
+  /* DB 后处理：概率图阈值 → 8 邻域连通域 → 凸包最小外接矩形 → unclip */
+  function detectBoxes(prob, mapW, mapH, origW, origH, srcW, srcH) {
+    const n = mapW * mapH;
+    const mask = new Uint8Array(n);
+    for (let i = 0; i < n; i++) mask[i] = prob[i] > DET_THRESH ? 1 : 0;
+    const seen = new Uint8Array(n);
+    const queue = new Int32Array(n);
+    const boxes = [];
+    const sx = origW / Math.max(1, mapW), sy = origH / Math.max(1, mapH);
+    for (let idx0 = 0; idx0 < n; idx0++) {
+      if (!mask[idx0] || seen[idx0]) continue;
+      let head = 0, tail = 0;
+      queue[tail++] = idx0; seen[idx0] = 1;
+      let sum = 0, cnt = 0, minX = mapW, maxX = 0, minY = mapH, maxY = 0;
+      while (head < tail) {
+        const idx = queue[head++];
+        const x = idx % mapW, y = (idx - x) / mapW;
+        sum += prob[idx]; cnt++;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        const x0 = x > 0 ? x - 1 : 0, x1 = x + 1 < mapW ? x + 1 : mapW - 1;
+        const y0 = y > 0 ? y - 1 : 0, y1 = y + 1 < mapH ? y + 1 : mapH - 1;
+        for (let yy = y0; yy <= y1; yy++) {
+          const row = yy * mapW;
+          for (let xx = x0; xx <= x1; xx++) {
+            const ni = row + xx;
+            if (mask[ni] && !seen[ni]) { seen[ni] = 1; queue[tail++] = ni; }
+          }
         }
       }
+      if (cnt < 6) continue;
+      const score = sum / cnt;
+      if (score < DET_BOX_THRESH) continue;
+      /* 边界像素 → 凸包 → 最小外接矩形 */
+      const boundary = [];
+      for (let k = 0; k < tail; k++) {
+        const idx = queue[k], x = idx % mapW, y = (idx - x) / mapW;
+        const isEdge = x === 0 || y === 0 || x === mapW - 1 || y === mapH - 1 ||
+          !mask[idx - 1] || !mask[idx + 1] || !mask[idx - mapW] || !mask[idx + mapW];
+        if (isEdge) boundary.push([x + 0.5, y + 0.5]);
+      }
+      const hull = convexHull(boundary);
+      if (hull.length < 3) continue;
+      const rect = minAreaRect(hull);
+      if (!rect) continue;
+      const side = Math.min(rect.w, rect.h);
+      if (side < DET_MIN_SIDE) continue;
+      const d = rect.area * DET_UNCLIP / Math.max(1e-6, 2 * (rect.w + rect.h));
+      const w2 = rect.w + 2 * d, h2 = rect.h + 2 * d;
+      let corners = rotatedCorners(rect.cx, rect.cy, rect.ux, rect.uy, rect.vx, rect.vy, w2, h2);
+      corners = orderQuad(corners).map(p => [clamp(p[0] * sx, 0, origW), clamp(p[1] * sy, 0, origH)]);
+      const ww = Math.max(dist(corners[0], corners[1]), dist(corners[3], corners[2]));
+      const hh = Math.max(dist(corners[0], corners[3]), dist(corners[1], corners[2]));
+      if (Math.min(ww, hh) < DET_MIN_SIDE + 2) continue;
+      if (ww < 4 || hh < 4) continue;
+      const minx = Math.min(...corners.map(p => p[0])), miny = Math.min(...corners.map(p => p[1]));
+      boxes.push({ poly: corners, score, x: minx, y: miny, w: ww, h: hh, cy: miny + hh / 2 });
     }
-    if (start >= 0 && w - start >= 6) segs.push([start, w]);
-    return segs;
+    /* 从上到下、同一视觉行从左到右 */
+    boxes.sort((a, b) => a.y - b.y || a.x - b.x);
+    for (let i = 0; i < boxes.length - 1; i++) {
+      for (let j = i; j >= 0; j--) {
+        const a = boxes[j], b = boxes[j + 1];
+        if (Math.abs(a.y - b.y) < Math.max(8, Math.min(a.h, b.h) * 0.5) && b.x < a.x) {
+          boxes[j] = b; boxes[j + 1] = a;
+        } else break;
+      }
+    }
+    return boxes;
   }
 
-  /* ---------- 单块识别 ---------- */
-  async function runCell(srcCanvas, x0, y0, x1, y1) {
-    const pad = 4;
-    const sx = Math.max(0, x0 - pad), sy = Math.max(0, y0 - pad);
-    const sw = Math.min(srcCanvas.width - sx, x1 - x0 + pad * 2);
-    const sh = Math.min(srcCanvas.height - sy, y1 - y0 + pad * 2);
-    if (sw < 4 || sh < 4) return null;
-
-    const W = Math.max(16, Math.min(1200, Math.round(REC_H * sw / sh)));
+  /* 原图像素裁剪并透视矫正为水平文本条 */
+  function cropByPoly(srcCanvas, poly) {
+    const p = orderQuad(poly);
+    const w = Math.max(1, Math.floor(Math.max(dist(p[0], p[1]), dist(p[3], p[2]))));
+    const h = Math.max(1, Math.floor(Math.max(dist(p[0], p[3]), dist(p[1], p[2]))));
     const cv = document.createElement("canvas");
-    cv.width = W; cv.height = REC_H;
+    cv.width = w; cv.height = h;
     const ctx = cv.getContext("2d", { willReadFrequently: true });
-    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, REC_H);
-    ctx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, W, REC_H);
-    const d = ctx.getImageData(0, 0, W, REC_H).data;
-
-    const data = new Float32Array(3 * REC_H * W);
-    const plane = REC_H * W;
-    for (let p = 0, i = 0; p < plane; p++, i += 4) {
-      data[p] = (d[i] / 255 - 0.5) / 0.5;
-      data[plane + p] = (d[i + 1] / 255 - 0.5) / 0.5;
-      data[plane * 2 + p] = (d[i + 2] / 255 - 0.5) / 0.5;
+    /* 源四点定义的矩形裁切：先求“目标像素 → 原图坐标”的仿射，再求逆给 canvas 使用
+       （canvas 的 setTransform 是原图坐标 → 目标像素） */
+    const p0 = p[0], p1 = p[1], p2 = p[2];
+    const a = (p1[0] - p0[0]) / w, b = (p1[1] - p0[1]) / w;
+    const c = (p2[0] - p1[0]) / h, d = (p2[1] - p1[1]) / h;
+    const det = a * d - b * c;
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, w, h);
+    if (Math.abs(det) > 1e-6) {
+      const ia = d / det, ib = -b / det, ic = -c / det, id = a / det;
+      const ie = -(ia * p0[0] + ic * p0[1]);
+      const iff = -(ib * p0[0] + id * p0[1]);
+      ctx.setTransform(ia, ib, ic, id, ie, iff);
+      ctx.imageSmoothingEnabled = true;
+      try { ctx.drawImage(srcCanvas, 0, 0); } catch (e) { /* 边界异常时返回白底 */ }
     }
-    const tensor = new ort.Tensor("float32", data, [1, 3, REC_H, W]);
-    const out = await sess.run({ [sess.inputNames[0]]: tensor });
-    const o = out[sess.outputNames[0]];
-    const [, T, C] = o.dims;
-    const probs = o.data;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (h / Math.max(1, w) >= 1.5) {
+      const rot = document.createElement("canvas");
+      rot.width = h; rot.height = w;
+      const rc = rot.getContext("2d", { willReadFrequently: true });
+      rc.translate(0, w);
+      rc.rotate(-Math.PI / 2);
+      rc.drawImage(cv, 0, 0);
+      return rot;
+    }
+    return cv;
+  }
 
-    let text = "", prev = -1, conf = 0, n = 0;
+  function rotate180(cv) {
+    const out = document.createElement("canvas");
+    out.width = cv.width; out.height = cv.height;
+    const c = out.getContext("2d");
+    c.translate(out.width, out.height);
+    c.rotate(Math.PI);
+    c.drawImage(cv, 0, 0);
+    return out;
+  }
+
+  /* ------------------------------------------------ cls 0°/180° */
+  async function classify(cv) {
+    if (!clsSess) return 0;
+    const W = CLS_W, H = CLS_H;
+    const t = document.createElement("canvas"); t.width = W; t.height = H;
+    const tc = t.getContext("2d", { willReadFrequently: true });
+    tc.fillStyle = "#ffffff"; tc.fillRect(0, 0, W, H);
+    tc.drawImage(cv, 0, 0, W, H);
+    const d = tc.getImageData(0, 0, W, H).data;
+    const plane = W * H, input = new Float32Array(3 * plane);
+    for (let i = 0, p = 0; p < plane; p++, i += 4) {
+      input[p] = (d[i + 2] * CLS_SCALE - CLS_MEAN) / CLS_STD;       // B
+      input[plane + p] = (d[i + 1] * CLS_SCALE - CLS_MEAN) / CLS_STD; // G
+      input[2 * plane + p] = (d[i] * CLS_SCALE - CLS_MEAN) / CLS_STD; // R
+    }
+    const out = await clsSess.run({ [clsSess.inputNames[0]]: new ort.Tensor("float32", input, [1, 3, H, W]) });
+    const o = out[clsSess.outputNames[0]];
+    if (!o || !o.data || o.data.length < 2) return 0;
+    const a = o.data[0], b = o.data[1];
+    const idx = b > a ? 1 : 0;
+    const score = Math.max(a, b);
+    return idx === 1 && score >= CLS_THRESH ? 1 : 0;
+  }
+  const CLS_SCALE = 1 / 255;
+
+  /* ------------------------------------------------ rec */
+  function prepRec(cv) {
+    const srcW = Math.max(1, cv.width), srcH = Math.max(1, cv.height);
+    const ratio = srcW / srcH;
+    const maxWh = Math.max(REC_BASE_W / REC_H, ratio);
+    const recW = clamp(Math.trunc(REC_H * maxWh), 1, REC_MAX_W);
+    const resizedW = Math.min(recW, Math.ceil(REC_H * ratio));
+    const t = document.createElement("canvas");
+    t.width = resizedW; t.height = REC_H;
+    const tc = t.getContext("2d", { willReadFrequently: true });
+    tc.fillStyle = "#ffffff"; tc.fillRect(0, 0, resizedW, REC_H);
+    tc.imageSmoothingEnabled = true;
+    tc.drawImage(cv, 0, 0, srcW, srcH, 0, 0, resizedW, REC_H);
+    const d = tc.getImageData(0, 0, resizedW, REC_H).data;
+    const dstPlane = REC_H * recW;
+    const input = new Float32Array(3 * dstPlane);
+    /* 与 PaddleOCR.js 一致：右侧 padding 为归一化 0（等价灰度 127.5）；BGR 顺序 */
+    for (let y = 0; y < REC_H; y++) {
+      for (let x = 0; x < resizedW; x++) {
+        const si = (y * resizedW + x) * 4, di = y * recW + x;
+        input[di] = (d[si + 2] * REC_SCALE - REC_MEAN) / REC_STD;
+        input[dstPlane + di] = (d[si + 1] * REC_SCALE - REC_MEAN) / REC_STD;
+        input[2 * dstPlane + di] = (d[si] * REC_SCALE - REC_MEAN) / REC_STD;
+      }
+    }
+    return new ort.Tensor("float32", input, [1, 3, REC_H, recW]);
+  }
+
+  async function recognizeCrop(cv) {
+    const tensor = prepRec(cv);
+    const out = await recSess.run({ [recSess.inputNames[0]]: tensor });
+    const o = out[recSess.outputNames[0]];
+    if (!o) return { text: "", score: 0 };
+    const dims = o.dims, data = o.data;
+    let T = 0, C = 0;
+    if (dims.length === 3) { T = dims[1]; C = dims[2]; }
+    else if (dims.length === 2) { T = dims[0]; C = dims[1]; }
+    else return { text: "", score: 0 };
+    let text = "", prev = -1, sum = 0, n = 0;
     for (let t = 0; t < T; t++) {
-      let best = 0, bi = 0;
+      let best = -Infinity, bi = 0;
       const base = t * C;
       for (let c = 0; c < C; c++) {
-        const v = probs[base + c];
+        const v = data[base + c];
         if (v > best) { best = v; bi = c; }
       }
-      if (bi !== 0 && bi !== prev) {
-        text += charset[bi] || "";
-        conf += best; n++;
+      if (bi > 0 && bi !== prev) {
+        const ch = charDict[bi - 1];
+        if (ch !== undefined) { text += ch; sum += best; n++; }
       }
       prev = bi;
     }
-    return { text: text.trim(), conf: n ? conf / n : 0 };
+    return { text: text.trim(), score: n ? sum / n : 0 };
   }
 
-  /* ---------- 对外入口：识别一张图 ---------- */
-  async function recognize(blob, maxWidth) {
-    await load();
-    const bmp = await createImageBitmap(blob);
-    const scale = Math.min(1, (maxWidth || 1400) / bmp.width);
-    const w = Math.max(1, Math.round(bmp.width * scale));
-    const h = Math.max(1, Math.round(bmp.height * scale));
-    const cv = document.createElement("canvas");
-    cv.width = w; cv.height = h;
-    cv.getContext("2d").drawImage(bmp, 0, 0, w, h);
-    bmp.close && bmp.close();
-
-    const { dark, w: W, h: H } = grayOf(cv);
-    const bands = rowsOf(dark, W, H);
-    const lines = [];
-    /* 每一行先裁掉左右空白，只把有字的区域送进去：
-       金额行（-68.00）因此能占满宽度，不会因为整行空白多而被缩小丢掉数字 */
-    for (const [y0, y1] of bands) {
-      let x0 = W, x1 = -1;
-      for (let y = y0; y < y1; y++) {
-        const base = y * W;
-        for (let x = 0; x < W; x++) {
-          if (dark[base + x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; }
-        }
-      }
-      if (x1 <= x0) continue;
-      const pad = 8;
-      x0 = Math.max(0, x0 - pad);
-      x1 = Math.min(W, x1 + pad);
-      try {
-        const r = await runCell(cv, x0, y0, x1, y1);
-        if (r && r.text && r.conf > 0.35) lines.push(r.text);
-      } catch (e) { /* 单行失败不影响其它 */ }
-      /* 每行让出主线程一次，识别时页面还能滚动/点按 */
-      await new Promise(r => setTimeout(r, 0));
+  /* DB 检测输入：只缩小不放大，尺寸对齐 32 */
+  function prepDet(bitmap) {
+    const srcW = bitmap.width, srcH = bitmap.height;
+    let scale = 1;
+    const maxSide = Math.max(srcW, srcH);
+    if (maxSide > DET_LIMIT) scale = DET_LIMIT / maxSide;
+    let dstW = Math.max(32, Math.round(srcW * scale / 32) * 32);
+    let dstH = Math.max(32, Math.round(srcH * scale / 32) * 32);
+    dstW = Math.max(32, Math.round(dstW / 32) * 32);
+    dstH = Math.max(32, Math.round(dstH / 32) * 32);
+    const cv = document.createElement("canvas"); cv.width = dstW; cv.height = dstH;
+    const ctx = cv.getContext("2d", { willReadFrequently: true });
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, dstW, dstH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(bitmap, 0, 0, srcW, srcH, 0, 0, dstW, dstH);
+    const d = ctx.getImageData(0, 0, dstW, dstH).data;
+    const plane = dstW * dstH, input = new Float32Array(3 * plane);
+    for (let i = 0, p = 0; p < plane; p++, i += 4) {
+      input[p] = (d[i + 2] * DET_SCALE - DET_MEAN[0]) / DET_STD[0];         // B
+      input[plane + p] = (d[i + 1] * DET_SCALE - DET_MEAN[1]) / DET_STD[1]; // G
+      input[2 * plane + p] = (d[i] * DET_SCALE - DET_MEAN[2]) / DET_STD[2]; // R
     }
-    if (typeof console !== "undefined" && console.log) console.log("[OCR] " + lines.join(" | "));
-    return { lines, text: lines.join("\n") };
+    return { tensor: new ort.Tensor("float32", input, [1, 3, dstH, dstW]), dstW, dstH, srcW, srcH };
   }
 
-  /* ---------- 从文字里抽金额 / 日期 / 类别 ----------
-     目标：支付宝、微信、美团、12306、滴滴、发票等常见付款截图的金额优先，
-     宁可给多个候选按权重选，也不把“优惠/余额/订单号”当金额。
-     ------------------------------------------------------- */
+  /* 把同一视觉行的检测框合并为一行文本，兼容原有 parse(text, lines) */
+  function mergeRows(items) {
+    if (!items.length) return [];
+    const sorted = items.slice().sort((a, b) => a.cy - b.cy || a.x - b.x);
+    const rows = [];
+    for (const it of sorted) {
+      let row = rows[rows.length - 1];
+      let same = false;
+      if (row) {
+        const overlap = Math.min(row.y2, it.y2) - Math.max(row.y1, it.y1);
+        const minH = Math.min(row.avgH, it.h);
+        same = overlap > 0.35 * Math.max(1, minH) || Math.abs(row.cy - it.cy) <= Math.max(8, 0.45 * Math.min(row.avgH, it.h));
+      }
+      if (!same) {
+        row = { items: [], y1: it.y1, y2: it.y2, cy: it.cy, avgH: it.h, text: "" };
+        rows.push(row);
+      }
+      row.items.push(it);
+      row.y1 = Math.min(row.y1, it.y1); row.y2 = Math.max(row.y2, it.y2);
+      row.avgH = (row.avgH * (row.items.length - 1) + it.h) / row.items.length;
+      row.cy = (row.y1 + row.y2) / 2;
+    }
+    for (const row of rows) {
+      row.items.sort((a, b) => a.x - b.x);
+      let text = "";
+      let prev = null;
+      for (const it of row.items) {
+        if (!it.text) continue;
+        if (prev) {
+          const gap = it.x - prev.x2;
+          if (gap > Math.max(4, Math.min(prev.h, it.h) * 0.55)) text += " ";
+        }
+        text += it.text;
+        prev = it;
+      }
+      row.text = text.trim();
+    }
+    rows.sort((a, b) => a.cy - b.cy || a.x - b.x);
+    return rows.map(r => r.text).filter(Boolean);
+  }
+
+  /* ------------------------------------------------ public recognize */
+  async function recognize(blob /*, maxWidth */) {
+    await load();
+    let bitmap;
+    try { bitmap = await createImageBitmap(blob); }
+    catch (e) { throw new Error("图片读不出来"); }
+    const srcW = bitmap.width || bitmap.naturalWidth, srcH = bitmap.height || bitmap.naturalHeight;
+    let result = { lines: [], text: "", items: [], rows: [], width: srcW, height: srcH };
+    try {
+      /* 1) 检测 */
+      const det = prepDet(bitmap);
+      const detOutMap = await detSess.run({ [detSess.inputNames[0]]: det.tensor });
+      const detOut = detOutMap[detSess.outputNames[0]];
+      if (!detOut || !detOut.data) return result;
+      const dims = detOut.dims;
+      const mapH = dims.length >= 4 ? dims[2] : dims[1];
+      const mapW = dims.length >= 4 ? dims[3] : dims[2];
+      const rawBoxes = detectBoxes(detOut.data, mapW, mapH, srcW, srcH, det.dstW, det.dstH);
+      if (!rawBoxes.length) return result;
+
+      /* 原图 canvas（压缩后的截图/发票，一般最长边 ≤1800） */
+      const srcCanvas = document.createElement("canvas");
+      srcCanvas.width = srcW; srcCanvas.height = srcH;
+      srcCanvas.getContext("2d", { willReadFrequently: true }).drawImage(bitmap, 0, 0, srcW, srcH);
+      /* 限制极端情况下检测框数量，按置信度保留靠前（通常远小于 80） */
+      const boxes = rawBoxes.slice(0, 100);
+
+      /* 2) cls + rec（逐行） */
+      for (const b of boxes) {
+        let crop = cropByPoly(srcCanvas, b.poly);
+        try {
+          if (await classify(crop) === 1) crop = rotate180(crop);
+        } catch (e) { /* cls 失败不影响识别 */ }
+        let r = { text: "", score: 0 };
+        try { r = await recognizeCrop(crop); } catch (e) { /* 单行失败不影响其他行 */ }
+        if (!r.text) continue;
+        const xs = b.poly.map(p => p[0]), ys = b.poly.map(p => p[1]);
+        const item = {
+          text: r.text, score: r.score, detScore: b.score, poly: b.poly,
+          x: Math.min(...xs), y: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys),
+          y1: Math.min(...ys),
+          w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys), cy: b.cy
+        };
+        result.items.push(item);
+        /* 让出主线程，手机上页面不卡死 */
+        await new Promise(r => setTimeout(r, 0));
+      }
+      result.rows = mergeRows(result.items);
+      result.lines = result.rows;
+      result.text = result.lines.join("\n");
+      return result;
+    } finally {
+      try { if (bitmap && bitmap.close) bitmap.close(); } catch (e) {}
+    }
+  }
+
+  /* ---------- 从文字里抽金额 / 日期 / 类别 ---------- */
   const LAYOUTS = [
     { id: "rail12306", name: "铁路12306", words: ["12306", "乘车人", "车次", "票价", "铁路电子客票"] },
     { id: "alipay",    name: "支付宝",    words: ["账单详情", "交易成功", "账单分类", "付款方式"] },
@@ -228,46 +482,51 @@ window.OCR = (function () {
 
   function detectLayout(text) {
     const s = String(text || "");
-    for (const L of LAYOUTS) {
-      if (L.words.some(w => s.includes(w))) return L;
-    }
+    for (const L of LAYOUTS) if (L.words.some(w => s.includes(w))) return L;
     return { id: "generic", name: "通用" };
   }
 
-  /* 金额：按行打分，关键词 > ¥ > 负数 > 独立数字；
-     含“优惠/红包/余额/积分/手续费/原价”的整行直接跳过。 */
+  function lineText(line) {
+    if (line && typeof line === "object") return String(line.text || "");
+    return String(line == null ? "" : line);
+  }
+
+  /* 金额：按行打分，关键词 > ¥ > 负数 > 独立数字；含优惠/红包等行跳过 */
   function pickAmount(text, lines) {
-    const rows = (Array.isArray(lines) && lines.length) ? lines : String(text || "").split("\n");
+    const rows = (Array.isArray(lines) && lines.length)
+      ? lines.map(lineText)
+      : String(text || "").split("\n");
     const BAD = /优惠|红包|立减|折扣|余额|积分|手续费|原价|节省|已省|满减/;
     let best = null;
     rows.forEach(line => {
       const low = String(line || "").replace(/\s+/g, "");
       if (!low || BAD.test(low)) return;
       const cands = [];
-      /* 发票：先认「壹仟叁佰圆整 ¥1300.00」这种大写金额后面的小写金额 */
+      /* 订单金额/商品金额只是原价参考：单独低权重保留，不能盖过实付/负数付款金额 */
+      if(/订单金额|商品金额|商品总额|消费金额/.test(low)){
+        const orderOnly = /(?:订单金额|商品金额|商品总额|消费金额)[:：]?\s*[¥￥]?\s*(-?\d{1,5}(?:[,，]\d{3})*(?:\.\d{1,2})?)/.exec(low);
+        if(orderOnly) cands.push({ v: parseFloat(orderOnly[1].replace(/[,，]/g, "")), score: 1, hint: "订单金额" });
+      }else{
       const cap = /[壹贰叁肆伍陆柒捌玖拾佰仟万零]{2,}[圆元]?[^\d¥￥]{0,4}[¥￥]\s*(-?\d{1,6}(?:\.\d{1,2})?)/.exec(low);
       if (cap) cands.push({ v: parseFloat(cap[1]), score: 9, hint: "价税合计" });
-      /* 实付/付款金额最可信；订单金额是原价，权重最低 */
-      const pay = /(实付|实际支付|付款金额|支付金额|应付)[:：]?\s*[¥￥]?\s*(-?\d{1,5}(?:\.\d{1,2})?)/.exec(low);
-      if (pay) cands.push({ v: parseFloat(pay[2]), score: 6, hint: pay[1] });
-      const order = /(订单金额)[:：]?\s*[¥￥]?\s*(-?\d{1,5}(?:\.\d{1,2})?)/.exec(low);
-      if (order) cands.push({ v: parseFloat(order[2]), score: 3, hint: "订单金额" });
-      const key = /(合计|总计|票价|发票金额|价税合计)[:：]?\s*[¥￥]?\s*(-?\d{1,5}(?:\.\d{1,2})?)/.exec(low);
-      if (key) cands.push({ v: parseFloat(key[2]), score: 5, hint: key[1] });
-      const bare = /(金额)[:：]?\s*[¥￥]?\s*(-?\d{1,5}(?:\.\d{1,2})?)/.exec(low);
-      if (bare && !/订单金额/.test(low)) cands.push({ v: parseFloat(bare[2]), score: 4, hint: "金额" });
+      const pay = /(实付|实际支付|付款金额|支付金额|应付)[:：]?\s*[¥￥]?\s*(-?\d{1,5}(?:[,，]\d{3})*(?:\.\d{1,2})?)/.exec(low);
+      if (pay) cands.push({ v: parseFloat(pay[2].replace(/[,，]/g, "")), score: 6, hint: pay[1] });
+      const key = /(合计|总计|票价|发票金额|价税合计)[:：]?\s*[¥￥]?\s*(-?\d{1,5}(?:[,，]\d{3})*(?:\.\d{1,2})?)/.exec(low);
+      if (key) cands.push({ v: parseFloat(key[2].replace(/[,，]/g, "")), score: 5, hint: key[1] });
+      const bare = /(金额)[:：]?\s*[¥￥]?\s*(-?\d{1,5}(?:[,，]\d{3})*(?:\.\d{1,2})?)/.exec(low);
+      if (bare && !/订单金额/.test(low)) cands.push({ v: parseFloat(bare[2].replace(/[,，]/g, "")), score: 4, hint: "金额" });
       let m;
-      const re = /[¥￥]\s*(-?\d{1,5}(?:\.\d{1,2})?)/g;
-      while ((m = re.exec(low))) cands.push({ v: parseFloat(m[1]), score: 3, hint: "¥金额" });
-      const neg = /(^|[^\d])-(\d{1,5}\.\d{1,2})(?!\d)/.exec(low);
-      if (neg) cands.push({ v: parseFloat(neg[2]), score: 3, hint: "负数金额" });
-      const solo = /^[¥￥]?(-?\d{1,5}(?:\.\d{1,2}))$/.exec(low);
-      if (solo) cands.push({ v: parseFloat(solo[1]), score: 2, hint: "独立金额" });
-
+      const re = /[¥￥]\s*(-?\d{1,5}(?:[,，]\d{3})*(?:\.\d{1,2})?)/g;
+      while ((m = re.exec(low))) cands.push({ v: parseFloat(m[1].replace(/[,，]/g, "")), score: 3, hint: "¥金额" });
+      const neg = /(^|[^\d])-(\d{1,5}(?:[,，]\d{3})*\.\d{1,2})(?!\d)/.exec(low);
+      if (neg) cands.push({ v: parseFloat(neg[2].replace(/[,，]/g, "")), score: 3, hint: "负数金额" });
+      const solo = /^[¥￥]?(-?\d{1,5}(?:[,，]\d{3})*(?:\.\d{1,2}))$/.exec(low);
+      if (solo) cands.push({ v: parseFloat(solo[1].replace(/[,，]/g, "")), score: 2, hint: "独立金额" });
+      }
       cands.forEach(c => {
         if (!(c.v > 0 && c.v < 100000)) return;
         let score = c.score;
-        if ((c.hint === "¥金额" || c.hint === "负数金额") && String(c.v).includes(".")) score += 1;
+        if ((c.hint === "¥金额" || c.hint === "负数金额" || c.hint === "独立金额") && String(c.v).includes(".")) score += 1;
         if (!best || score > best.score || (score === best.score && c.v > best.v)) {
           best = { v: Math.round(c.v * 100) / 100, score, hint: c.hint };
         }
@@ -278,12 +537,40 @@ window.OCR = (function () {
 
   function pickDate(text) {
     const t = String(text || "");
-    const m = /(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/.exec(t)
+    const m = /(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?/.exec(t)
            || /(20\d{2})[-./](\d{1,2})[-./](\d{1,2})/.exec(t);
     if (!m) return "";
     const y = +m[1], mo = +m[2], d = +m[3];
     if (mo < 1 || mo > 12 || d < 1 || d > 31) return "";
     return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  }
+
+  function extractClock(s) {
+    /* 允许时间紧贴日期：OCR 可能把“20日 14:35”识别成“2014:35” */
+    const re = /([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?(?!\d)/;
+    const m = re.exec(String(s || ""));
+    if (!m) return "";
+    return String(+m[1]).padStart(2, "0") + ":" + m[2] + (m[3] ? ":" + m[3] : "");
+  }
+  /* 交易时间：优先「支付时间/交易时间…」所在行及相邻行；避免把手机状态栏时间当成交易时间 */
+  function pickTime(text, lines) {
+    const rows = (Array.isArray(lines) && lines.length)
+      ? lines.map(lineText)
+      : String(text || "").split("\n");
+    const keyRe = /(?:支付|付款|交易|创建|下单|乘车|出发|行程|开票|受理|申请|完成|退款)时间|时间[:：]/;
+    for (let i = 0; i < rows.length; i++) {
+      if (!keyRe.test(rows[i])) continue;
+      const t = extractClock(rows[i]) || extractClock(rows[i + 1] || "") || extractClock(rows[i - 1] || "");
+      if (t) return t;
+    }
+    const dateRow = /20\d{2}\s*[年\-./]\s*\d{1,2}\s*[月\-./]\s*\d{1,2}/;
+    for (const row of rows) {
+      if (dateRow.test(row)) {
+        const t = extractClock(row);
+        if (t) return t;
+      }
+    }
+    return extractClock(text);
   }
 
   function pickCategory(text) {
@@ -314,6 +601,7 @@ window.OCR = (function () {
     const layout = detectLayout(t);
     const amt = pickAmount(t, lines);
     const date = pickDate(t);
+    const time = pickTime(t, lines);
     const cat = pickCategory(t);
     const item = pickItem(t, layout);
     const memo = [item || layout.name, cat.sub || ""].filter(Boolean).join(" · ");
@@ -321,6 +609,7 @@ window.OCR = (function () {
       amount: amt.amount,
       amountHint: amt.amountHint,
       date,
+      time,
       cat: cat.cat || "other",
       catAuto: !!cat.cat,
       sub: cat.sub,
@@ -332,5 +621,9 @@ window.OCR = (function () {
     };
   }
 
-  return { load, recognize, parse, get ready() { return !!sess; } };
+  return {
+    load, recognize, parse,
+    get ready() { return !!(detSess && recSess && clsSess); },
+    get engine() { return "PP-OCRv5_mobile det+cls+rec"; }
+  };
 })();

@@ -1,4 +1,4 @@
-﻿"""Turn a payment screenshot / e-invoice into candidate line items.
+"""Turn a payment screenshot / e-invoice into candidate line items.
 
 Layouts are calibrated against the six real screenshots embedded in the
 company template (see README section 2).  One image may contain several
@@ -9,24 +9,45 @@ from __future__ import annotations
 
 import pathlib
 import re
+import hashlib
 from typing import Iterable
 
 _ocr = None
+_ocr_api = ""
 
 
 def _engine():
-    global _ocr
+    global _ocr, _ocr_api
     if _ocr is None:
-        from rapidocr_onnxruntime import RapidOCR
-        _ocr = RapidOCR()
+        try:
+            # Win10/11 portable（Python 3.12）：RapidOCR 3.x，默认 PP-OCRv6 small det+cls+rec
+            from rapidocr import RapidOCR
+            _ocr = RapidOCR()
+            _ocr_api = "v3"
+        except ImportError:
+            # Win7 兼容版（Python 3.8）保留旧 rapidocr_onnxruntime
+            from rapidocr_onnxruntime import RapidOCR
+            _ocr = RapidOCR()
+            _ocr_api = "legacy"
     return _ocr
 
 
 # ---------------------------------------------------------------- extraction
 def _lines_from_image(path: pathlib.Path) -> list[dict]:
-    res, _ = _engine()(str(path))
+    raw = _engine()(str(path))
+    if hasattr(raw, "txts"):
+        # rapidocr >=3.x returns RapidOCROutput with boxes/txts/scores
+        boxes = getattr(raw, "boxes", None)
+        txts = getattr(raw, "txts", None)
+        scores = getattr(raw, "scores", None)
+        rows = zip(boxes if boxes is not None else [],
+                   txts if txts is not None else [],
+                   scores if scores is not None else [])
+    else:
+        res, _ = raw
+        rows = res or []
     out = []
-    for box, text, score in (res or []):
+    for box, text, score in rows:
         ys = [p[1] for p in box]
         xs = [p[0] for p in box]
         out.append({"y": sum(ys) / 4, "x": sum(xs) / 4, "t": text.strip(), "s": score})
@@ -65,7 +86,7 @@ def extract(path: pathlib.Path) -> tuple[str, list[dict]]:
 RE_ORDER = re.compile(r"订单号[:：]?\s*([A-Z]{1,3}\d{5,})")
 RE_PSGR = re.compile(r"乘车人[:：]?\s*([\u4e00-\u9fa5]{2,4})")
 RE_TRAIN = re.compile(r"(?<![A-Za-z0-9])([GDCZTKS]\d{1,4})(?![0-9])")
-RE_TIME = re.compile(r"(?<!\d)([0-2]?\d:[0-5]\d)(?!\d)")
+RE_TIME = re.compile(r"(?<!\d)([0-2]?\d:[0-5]\d(?::[0-5]\d)?)(?!\d)")
 RE_MONEY = re.compile(r"[¥￥]\s*(\d{1,6}(?:[.,]\d{1,2})?)")
 RE_MINUS = re.compile(r"[-\u2212\u2013\u2014]\s*(\d{1,6}[.,]\d{1,2})")
 RE_CN_DATE = re.compile(r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
@@ -221,7 +242,7 @@ def _layout_didi_invoice(lines: list[dict]) -> list[dict]:
     if "行程" in blob:
         memo = "滴滴 企业版行程"
     return [{"date": date or _today(), "cat": "car", "amount": amount, "count": 1,
-             "memo": memo, "dedupe": f"DIDI|{date or _today()}|{amount:.2f}"}]
+             "memo": memo, "dedupe": f"DIDI|{date or _today()}|{_dedupe_sig(blob, lines)}|{amount:.2f}"}]
 
 
 def _layout_didi_hitch(lines: list[dict]) -> list[dict]:
@@ -246,7 +267,7 @@ def _layout_didi_hitch(lines: list[dict]) -> list[dict]:
                 total = _f(mm.group(1))
     memo = f"顺风车 {n_trip} 笔 {span}".strip()
     return [{"date": date, "cat": "car", "amount": total, "count": 1,
-             "memo": memo or "顺风车", "dedupe": f"HITCH|{date}|{total:.2f}"}]
+             "memo": memo or "顺风车", "dedupe": f"HITCH|{date}|{_dedupe_sig(blob, lines)}|{total:.2f}"}]
 
 
 def _layout_rail_pdf(lines: list[dict]) -> list[dict]:
@@ -280,7 +301,7 @@ def _layout_rail_pdf(lines: list[dict]) -> list[dict]:
     ticket_no = m.group(1) if m else ""
     return [{"date": date or _today(), "cat": "rail", "cat_auto": True,
              "amount": total, "count": 1, "memo": memo,
-             "dedupe": f"RAIL|{ticket_no}" if ticket_no else f"RAIL|{date}|{total:.2f}"}]
+             "dedupe": f"RAIL|{ticket_no}" if ticket_no else f"RAIL|{date}|{_dedupe_sig(blob, lines)}|{total:.2f}"}]
 
 
 def _layout_vat(lines: list[dict]) -> list[dict]:
@@ -316,7 +337,7 @@ def _layout_vat(lines: list[dict]) -> list[dict]:
         seller = m.group(1)
     return [{"date": date, "cat": cat, "cat_auto": cat_auto, "amount": total, "count": 1,
              "memo": (seller or "电子发票")[:28],
-             "dedupe": f"INV|{inv}" if inv else f"VAT|{date}|{total:.2f}"}]
+             "dedupe": f"INV|{inv}" if inv else f"VAT|{date}|{_dedupe_sig(blob, lines)}|{total:.2f}"}]
 
 
 def _layout_pay(lines: list[dict]) -> list[dict]:
@@ -400,7 +421,7 @@ def _layout_pay(lines: list[dict]) -> list[dict]:
         "amount": amt or 0.0,
         "count": 1,
         "memo": (merchant or "支付")[:24],
-        "dedupe": f"PAY|{trade}" if len(trade) >= 10 else f"PAY|{date}|{amt:.2f}",
+        "dedupe": f"PAY|{trade}" if len(trade) >= 10 else f"PAY|{date}|{_dedupe_sig(blob, lines)}|{amt:.2f}",
     }]
 
 
@@ -438,6 +459,29 @@ LAYOUT_NAMES = {
 def _today() -> str:
     import datetime
     return datetime.date.today().isoformat()
+
+
+def _dedupe_sig(blob: str, lines: list[dict]) -> str:
+    """Fallback duplicate key for payments without a transaction number.
+
+    Prefer the transaction time (including seconds). If OCR cannot find a
+    time, use a short content hash so two different screenshots with the same
+    amount are never treated as the same payment.
+    """
+    key_re = re.compile(r"(?:支付|付款|交易|创建|下单|乘车|出发|行程|开票|受理|申请|完成|退款)时间|时间[:：]")
+    texts = [str(ln.get("t") or "") for ln in (lines or [])]
+    for i, text in enumerate(texts):
+        if not key_re.search(text):
+            continue
+        for candidate in (text, texts[i + 1] if i + 1 < len(texts) else "",
+                          texts[i - 1] if i > 0 else ""):
+            m = RE_TIME.search(candidate)
+            if m:
+                return m.group(1)
+    m = RE_TIME.search(blob)
+    if m:
+        return m.group(1)
+    return "h" + hashlib.sha1(blob.encode("utf-8", "ignore")).hexdigest()[:10]
 
 
 def _placeholder(note: str) -> dict:

@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#2f6bff">
-<title>差旅报销台账 · 鸿蒙版 v1.5.3</title>
-<link rel="stylesheet" href="style.css?v=21">
+<title>差旅报销台账 · 鸿蒙版 v1.5.5</title>
+<link rel="stylesheet" href="style.css?v=26">
 <link rel="icon" href="icon-192.png">
 </head>
 <body>
 
 <div class="top">
-  <div class="brand"><i></i>差旅报销台账 <span class="ver">v1.5.3</span></div>
+  <div class="brand"><i></i>差旅报销台账 <span class="ver">v1.5.5</span></div>
   <div class="proj">
     <select id="projSel"></select>
     <button class="btn sm" id="btnNew">+ 新建</button>
@@ -164,7 +164,7 @@
 
 <div class="busy" id="busy" hidden><div class="busybox"><i class="spin"></i><b id="busyText">处理中…</b></div></div>
 
-<div class="verline"><span>差旅报销台账 v1.5.3（鸿蒙版） · 2026-12-26 · 作者 zjr</span></div>
+<div class="verline"><span>差旅报销台账 v1.5.5（鸿蒙版） · 2026-12-26 · 作者 zjr</span></div>
 
 <div class="dlg" id="dlgAbout">
   <div class="box about">
@@ -179,7 +179,7 @@
         <b>报销认「付款截图」，不认发票</b>
         <p>一笔报销 = 一张付款截图，系统按截图识别金额和类别。发票只做存档，不进流水、不计金额；截图和发票可以分开传，先后顺序不限，也可以只传发票留档。</p>
       </div>
-      <div class="ab-row"><span>版本</span><b>v1.5.3（鸿蒙版）</b></div>
+      <div class="ab-row"><span>版本</span><b>v1.5.5（鸿蒙版）</b></div>
       <div class="ab-row"><span>作者</span><b>zjr</b></div>
       <div class="ab-row"><span>更新</span><b>2026-12-26</b></div>
 
@@ -225,7 +225,9 @@
     </div>
     <div class="ab-pane" id="paneLog" hidden>
       <ul class="changelog">
-        <li><b>v1.5.3（鸿蒙版）</b> 旋转跟随系统屏幕旋转锁定：解锁时可自由旋转，锁定时保持固定方向；启用全新品牌应用图标（台账卡片 + 纸飞机 + 金色完成勾章），同步应用图标、启动图标与页面图标。</li>
+        <li><b>v1.5.5（鸿蒙版）</b> 优先使用系统原生文字识别，复杂背景、倾斜或倒置截图和发票识别更稳；系统不可用时自动切换离线 PP-OCRv5 检测、方向分类、识别完整流程；优化支付金额与订单金额区分、日期、类别及发票金额解析。</li>
+        <li><b>v1.5.4（鸿蒙版）</b> 修复返回键误退出；修复截图与发票预览不显示、缩略图打不开；修复新发票误报已存过及发票删除/统计；PDF 自动按发票存档；补齐表格导出与数据包导入导出修复。</li>
+        <li><b>v1.5.3（鸿蒙版）</b> 旋转跟随系统屏幕旋转锁定：解锁时可自由旋转，锁定时保持固定方向；启用全新应用图标（台账卡片 + 纸飞机 + 金色完成勾章）。</li>
         <li><b>v1.5.2（鸿蒙版）</b> 改用鸿蒙 ArkWeb 原生桥导出、系统图库/相机/文件选择与系统返回键；移除旧手机壳依赖；模板示例内容与内嵌图片全部脱敏。</li>
         <li><b>v1.5.2</b> 使用说明去掉右上角 ×，只能点「知道了」关闭，返回键也不关。</li>
         <li><b>v1.5.1</b> 返回键改由原生拦截；首次弹窗返回一律不关；主界面两次返回退出。</li>
@@ -247,6 +249,17 @@
       </ul>
     </div>
     <div class="row"><button class="btn primary" id="aboutClose">知道了</button></div>
+  </div>
+</div>
+
+<div class="dlg" id="dlgConfirm">
+  <div class="box confirmbox">
+    <h4 id="cfTitle">确认</h4>
+    <div class="cf-msg" id="cfMsg"></div>
+    <div class="row">
+      <button class="btn" id="cfCancel">取消</button>
+      <button class="btn danger" id="cfOk">确定</button>
+    </div>
   </div>
 </div>
 
@@ -285,9 +298,9 @@ if(!String.prototype.at){Object.defineProperty(String.prototype,"at",{value:func
 <script src="lib/jszip.min.js"></script>
 <script src="lib/pdf-lib.min.js"></script>
 <script src="lib/pdf.min.js"></script>
-<script src="export.js?v=21"></script>
+<script src="export.js?v=26"></script>
 <script src="vendor/ort.min.js"></script>
-<script src="ocr.js?v=21"></script>
-<script src="app.js?v=21"></script>
+<script src="ocr.js?v=26"></script>
+<script src="app.js?v=26"></script>
 </body>
 </html>

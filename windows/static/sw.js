@@ -1,6 +1,6 @@
 /* 外壳走网络优先：这是局域网工具，永远在线，宁可拿不到也不给旧代码。
    缓存只作为断网时的兜底，避免"改了代码浏览器还在跑老版本"。 */
-const SHELL = "baoxiao-shell-v4";
+const SHELL = "baoxiao-shell-v5";
 const ASSETS = ["/static/style.css", "/static/app.js", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", e => {

@@ -7,8 +7,8 @@ const TAG = 'WebBackRouter';
 
 /**
  * Routes HarmonyOS UIAbility back presses to the web page.
- * The page returns true for handled actions and false for the second
- * back press that exits the app.
+ * Native never terminates the ability on a missing JS result; the page
+ * explicitly calls ohosBaoxiao.exitApp() on the second main-screen back press.
  */
 export class WebBackRouter {
   private static controller: webview.WebviewController | null = null;
@@ -29,23 +29,25 @@ export class WebBackRouter {
   static handleBack(): boolean {
     const ctrl = WebBackRouter.controller;
     if (ctrl === null) {
-      WebBackRouter.exit();
       return true;
     }
     try {
       ctrl.runJavaScript(
-        "(function(){try{return window.__handleBack?String(window.__handleBack()):'false'}catch(e){return 'false'}})()",
-        (err: BusinessError, result: string) => {
-          if (err || !result || !result.includes('true')) {
-            WebBackRouter.exit();
+        "(function(){try{if(typeof window.__handleBack==='function'){window.__handleBack();}}catch(e){}})()",
+        (err: BusinessError) => {
+          if (err) {
+            hilog.error(DOMAIN, TAG, 'runJavaScript failed: %{public}s', JSON.stringify(err));
           }
         }
       );
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'handleBack failed: %{public}s', JSON.stringify(err));
-      WebBackRouter.exit();
     }
     return true;
+  }
+
+  static requestExit(): void {
+    WebBackRouter.exit();
   }
 
   private static exit(): void {

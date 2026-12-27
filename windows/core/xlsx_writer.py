@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import datetime
+import math
 import pathlib
 import shutil
 
@@ -27,6 +28,13 @@ EDITABLE_FILL = PatternFill("solid", fgColor="FFF2CC")
 
 MAX_ROWS = 32                       # 模板 7..38 行
 MONEY_COLS = {9, 13, 18, 21, 24, 27, 30, 33}
+# 模板数值/日期列很窄（如合计 AI=8.28、日期 B=7.75、张数 P=3.7），
+# 给它们设安全下限，写完数据后再按实际显示长度向上微调，避免 Excel 显示 ######。
+SAMPLE_MIN = {
+    2: 11, 3: 8.5, 5: 11, 6: 8.5, 9: 14, 10: 9, 13: 14, 14: 9,
+    15: 10, 16: 9, 18: 14, 19: 9, 21: 14, 22: 9, 24: 14, 25: 9,
+    27: 14, 28: 9, 30: 14, 31: 9, 33: 14, 34: 9, 35: 17,
+}
 
 # A5 竖版截图页：12 个小列，每页 2 行
 COLS = 12
@@ -146,7 +154,7 @@ def _unhide_input_area(ws, last_col: int = 35):
     for col in range(1, last_col + 1):
         letter = get_column_letter(col)
         dim = ws.column_dimensions.get(letter)
-        minimum = 11 if col in MONEY_COLS else 7
+        minimum = SAMPLE_MIN.get(col, 14 if col in MONEY_COLS else 7)
         if dim is None:
             ws.column_dimensions[letter].width = minimum
         else:
@@ -154,6 +162,50 @@ def _unhide_input_area(ws, last_col: int = 35):
                 dim.hidden = False
             if not dim.width or dim.width < minimum:
                 dim.width = minimum
+
+
+def _visual_len(text: str) -> int:
+    return sum(2 if ord(ch) > 0xFF else 1 for ch in str(text))
+
+
+def _display_text(cell) -> str:
+    v = cell.value
+    if v is None:
+        return ""
+    if isinstance(v, str) and v.startswith("="):
+        return ""                                    # 公式由 Excel 计算，列宽用固定下限兜底
+    fmt = str(getattr(cell, "number_format", "") or "General")
+    if isinstance(v, (datetime.datetime, datetime.date)):
+        return "12-31-26" if any(ch in fmt.lower() for ch in "ymd") else str(v)
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        if '##":"##' in fmt:
+            n = int(round(v))
+            return f"{n // 100:02d}:{n % 100:02d}"
+        dec = 2 if "0.00" in fmt else (1 if "0.0" in fmt else 0)
+        num = abs(float(v))
+        s = f"{num:,.{dec}f}" if ("#,##" in fmt or ",##" in fmt) else f"{num:.{dec}f}"
+        return ("-" if v < 0 else "") + s
+    return str(v)
+
+
+def _autofit(ws, first_row: int, last_row: int, cols, mins: dict | None = None, cap: float = 24):
+    """只放宽不缩小：保留模板宽度，按实际显示文本长度扩充，并设上限避免拉坏版式。"""
+    mins = mins or {}
+    for col in cols:
+        letter = get_column_letter(col)
+        dim = ws.column_dimensions.get(letter)
+        if dim is None:
+            dim = ws.column_dimensions[letter]
+        if dim.hidden:
+            continue
+        target = max(float(dim.width or 0), float(mins.get(col, 0) or 0))
+        for row in range(first_row, last_row + 1):
+            txt = _display_text(ws.cell(row, col))
+            if not txt:
+                continue
+            need = _visual_len(txt) + 2.2
+            target = max(target, min(need, cap))
+        dim.width = math.ceil(target * 2) / 2
 
 
 def _hide_empty_blocks(ws, entries: list[dict]):
@@ -237,6 +289,7 @@ def _fill_detail(ws, entries: list[dict], project: str, mapcfg: dict):
         ws.page_setup.fitToHeight = 0
     except Exception:
         pass
+    _autofit(ws, start, row, range(1, 6), {2: 12, 4: 14}, 26)
 
 
 MIN_ROWS = 6          # 模板原本露出来的行数（第 7~12 行）
@@ -505,6 +558,7 @@ def build(store, out_path: pathlib.Path | None = None) -> pathlib.Path:
     _fill_trip_row(ws_in, store.trip())
     _fill_rows(ws_in, buckets)
     _hide_empty_blocks(ws_in, entries)
+    _autofit(ws_in, 7, 38, range(1, 36), SAMPLE_MIN, 24)
 
     form = wb[mapcfg["sheets"]["form"]]
     if form["I12"].value in (0, "0", None):
@@ -513,6 +567,14 @@ def build(store, out_path: pathlib.Path | None = None) -> pathlib.Path:
     _fill_signers(form, store.meta())
     total = store.summary()["total"]
     form[mapcfg["form_sheet"]["total_upper_cell"]] = upper_money(total)
+    # 报销单是合并单元格版式：只放宽日期/金额/张数列，不按单格文字拉宽
+    for col, min_width in ((1, 11), (5, 11), (10, 16), (11, 10)):
+        letter = get_column_letter(col)
+        dim = form.column_dimensions.get(letter)
+        if dim is None:
+            dim = form.column_dimensions[letter]
+        if not dim.width or dim.width < min_width:
+            dim.width = min_width
 
     detail = wb[mapcfg["sheets"]["detail"]]
     detail.sheet_state = "hidden"

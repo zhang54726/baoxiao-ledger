@@ -131,9 +131,63 @@
       date: (project.trip || {}).dep_date || "", nights: trip.days, isManual: trip.isManual
     });
 
-    const order = ["rail", "hotel", "meal", "car", "ent", "mat", "exp", "other"];
+  const order = ["rail", "hotel", "meal", "car", "ent", "mat", "exp", "other"];
     const entries = order.flatMap(k => buckets[k]);
     return { entries, buckets, hotelDays: hotelDays(items), trip };
+  }
+
+  /* ---------------- Excel 列宽：下限保护 + 按实际显示内容扩展（不缩小模板列宽） ---------------- */
+  function visualLen(s){
+    let n = 0;
+    for(const ch of String(s)){
+      const cp = ch.codePointAt(0);
+      n += cp > 0xFF ? 2 : 1;
+    }
+    return n;
+  }
+  function formatDisplay(v, fmt){
+    fmt = String(fmt || "General");
+    if(v instanceof Date){
+      if(/[ymd]/i.test(fmt)) return "12-31-26";      // mm-dd-yy，8 个字符
+      return v.toLocaleString();
+    }
+    if(typeof v === "number" && isFinite(v)){
+      if(fmt.indexOf('##":"##') >= 0){
+        const n = Math.round(v);
+        return String(Math.floor(n / 100)).padStart(2,"0") + ":" + String(n % 100).padStart(2,"0");
+      }
+      const dec = /0\.00/.test(fmt) ? 2 : (/0\.0/.test(fmt) ? 1 : 0);
+      let s = Math.abs(v).toFixed(dec);
+      if(/#,##|,##/.test(fmt)){
+        const parts = s.split(".");
+        parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+        s = parts.join(".");
+      }
+      return (v < 0 ? "-" : "") + s;
+    }
+    return String(v);
+  }
+  function autoFitColumns(ws, firstRow, lastRow, firstCol, lastCol, mins, cap){
+    mins = mins || {};
+    cap = cap || 24;
+    for(let c = firstCol; c <= lastCol; c++){
+      const col = ws.getColumn(c);
+      if(col.hidden) continue;
+      let target = Math.max(Number(col.width) || 0, +mins[c] || 0);
+      for(let r = firstRow; r <= lastRow; r++){
+        const cell = ws.getCell(r, c);
+        const v = cell.value;
+        if(v == null) continue;
+        if(typeof v === "string" && v.charAt(0) === "=") continue;       // 模板/写入的公式在 Excel 里才求值
+        if(typeof v === "object" && !(v instanceof Date) && v.formula) continue;
+        if(typeof v === "object" && !(v instanceof Date) && v.result !== undefined) continue;
+        const txt = formatDisplay(v, cell.numFmt);
+        if(!txt) continue;
+        const need = visualLen(txt) + 2.2;                               // 留出单元格左右内边距
+        target = Math.max(target, Math.min(need, cap));
+      }
+      col.width = Math.ceil(target * 2) / 2;                            // 向上取 0.5 个字符宽
+    }
   }
 
   /* ------------------------------------------------------------ Excel */
@@ -156,9 +210,10 @@
 
     const built = buildEntries(project, items);
     const catOrder = ["rail", "hotel", "meal", "car", "ent", "mat", "exp", "other"];
-    const maxBucket = Math.max(...catOrder.map(k => built.buckets[k].length), 0);
-    const used = Math.min(maxBucket, MAX_ROWS);
-    const overflow = Math.max(0, maxBucket - MAX_ROWS);
+    const used = Math.min(Math.max(...catOrder.map(k => built.buckets[k].length), 0), MAX_ROWS);
+    const overflow = catOrder.reduce((n, k) => n + Math.max(0, built.buckets[k].length - MAX_ROWS), 0);
+    /* 只有实际写进表格的行参与合计与明细，避免超限时报销单合计和表内合计不一致 */
+    const writtenEntries = catOrder.flatMap(k => built.buckets[k].slice(0, MAX_ROWS));
     const trip = built.trip;
 
     /* --- 列：全展开，按内容隐藏空类别，金额列保证显示得下 --- */
@@ -168,10 +223,14 @@
     };
     const usedCats = new Set(catOrder.filter(k => built.buckets[k].length));
     const MONEY_COLS = new Set([9, 13, 18, 21, 24, 27, 30, 33]);
+    /* 模板默认列宽偏窄（日期/合计等数值列容易显示 ######）：
+       先给数值/日期/金额/合计列设安全下限，写完数据后再按实际内容向上微调。 */
+    const SAMPLE_MIN = {2:11, 3:8.5, 5:11, 6:8.5, 9:14, 10:9, 13:14, 14:9, 15:10, 16:9, 18:14, 19:9,
+      21:14, 22:9, 24:14, 25:9, 27:14, 28:9, 30:14, 31:9, 33:14, 34:9, 35:17};
     for (let c = 1; c <= 35; c++) {
       const col = ws.getColumn(c);
       col.hidden = false;
-      const min = MONEY_COLS.has(c) ? 11 : 7;
+      const min = SAMPLE_MIN[c] || (MONEY_COLS.has(c) ? 14 : 7);
       if (!col.width || col.width < min) col.width = min;
     }
     Object.keys(BLOCK_COLS).forEach(cat => {
@@ -263,6 +322,9 @@
       };
     }
 
+    /* 写完数据后按实际显示长度扩列；公式列（合计行/AI列）由上面的固定下限兜底 */
+    autoFitColumns(ws, 7, 38, 1, 35, SAMPLE_MIN, 24);
+
     /* --- 行显隐：至少 6 行 --- */
     const keep = Math.max(used, MIN_ROWS);
     for (let r = 7; r <= 38; r++) ws.getRow(r).hidden = r >= 7 + keep;
@@ -277,13 +339,18 @@
     });
     form.getCell("I16").value = (project.person || "").trim() || "手填";
     form.getCell("I17").value = "";
-    const total = r2(built.entries.reduce((s, e) => s + (e.amount || 0), 0));
+    const total = r2(writtenEntries.reduce((s, e) => s + (e.amount || 0), 0));
     form.getCell("F15").value = capitalize(total);
+    /* 报销单是合并单元格版式：只放宽日期/金额/张数列，不按单格文字拉宽，避免破坏版式 */
+    [[1,11], [5,11], [10,16], [11,10]].forEach(([c, min]) => {
+      const col = form.getColumn(c);
+      if (!col.width || col.width < min) col.width = min;
+    });
 
     /* --- 报销明细：与样表同一批报销行 --- */
     for (let r = 4; r <= 43; r++) for (let c = 1; c <= 7; c++) detail.getCell(r, c).value = null;
     let dr = 4;
-    built.entries.forEach((e, idx) => {
+    writtenEntries.forEach((e, idx) => {
       detail.getCell(dr, 1).value = idx + 1;
       detail.getCell(dr, 2).value = CATNAME[e.cat] || e.cat;
       let memo = e.label || "";
@@ -304,6 +371,7 @@
       detail.pageSetup.fitToWidth = 1;
       detail.pageSetup.fitToHeight = 0;
     }catch(e){}
+    autoFitColumns(detail, 4, dr, 1, 5, {2:12, 4:14}, 26);
 
     /* --- 截图页：A5 竖版，两行多列，等比缩放 --- */
     attach._media = [];
@@ -409,6 +477,13 @@
           /* 多页 PDF：每一页都单独排一张 A5，按顺序合并 */
           for (let i = 0; i < pageCount; i++) {
             const srcPage = src.getPage(i);
+            /* 先在临时文档完整走一遍嵌入+保存：pdf-lib 的实际嵌入在 save 时才发生，
+               这样坏页/无内容页只会跳过该页，不会污染最终输出 PDF。 */
+            try {
+              const probe = await PDFDocument.create();
+              await probe.embedPage(srcPage);
+              await probe.save();
+            } catch (e) { continue; }
             const [W, H] = srcPage.getWidth() > srcPage.getHeight() ? L : P;
             const [embedded] = await doc.embedPages([srcPage]);
             const page = doc.addPage([W, H]);

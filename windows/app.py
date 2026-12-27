@@ -495,15 +495,8 @@ def add_items(pid):
         if d and d in seen:
             skipped.append(it)
             continue
-        day = it.get("date") or ""
-        amt = float(it.get("amount") or 0)
-        dup = any((r.get("date") or "") == day
-                  and (r.get("cat") or "") == (it.get("cat") or "")
-                  and abs(float(r.get("amount") or 0) - amt) < 0.005
-                  for r in rows + kept)
-        if dup:
-            skipped.append(it)
-            continue
+        # 去重只认识别出的 dedupe 键（已包含交易时间/流水号或截图内容指纹）；
+        # 不再按“同一天 + 同类别 + 同金额”二次拦截，否则同额不同时间的多笔付款会被误判重复。
         kept.append(it)
         if d:
             seen.add(d)

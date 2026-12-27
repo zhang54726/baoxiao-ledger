@@ -49,7 +49,4 @@ export default class EntryAbility extends UIAbility {
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onBackground');
   }
 
-  onBackPressed(): boolean {
-    return WebBackRouter.handleBack();
-  }
 }

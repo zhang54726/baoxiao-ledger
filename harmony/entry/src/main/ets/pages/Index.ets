@@ -39,6 +39,11 @@ struct Index {
     }
   }
 
+  onBackPress(): boolean {
+    // 页面级返回拦截：消费返回事件并保持前台（UIAbility.onBackPressed 返回 true 只会退到后台）
+    return WebBackRouter.handleBack();
+  }
+
   private mimeOf(path: string): string {
     const lower = path.toLowerCase();
     if (lower.endsWith('.html') || lower.endsWith('.htm')) {
@@ -88,9 +93,15 @@ struct Index {
     return response;
   }
 
-  private interceptRequest(event: OnInterceptRequestEvent): WebResourceResponse {
+  private interceptRequest(event: OnInterceptRequestEvent): WebResourceResponse | null {
     const url = event.request.getRequestUrl();
     if (!url.startsWith(APP_HOST + '/')) {
+      // 本地资源/图片预览（data:、blob:）交回 ArkWeb 自行加载；
+      // 之前这里统一回 404，导致 <img src="data:..."> 和大图预览全部被拦截成破图。
+      const low = url.toLowerCase();
+      if (low.startsWith('data:') || low.startsWith('blob:') || low.startsWith('about:')) {
+        return null;
+      }
       return this.notFoundResponse();
     }
     let path = url.substring(APP_HOST.length);
@@ -104,6 +115,29 @@ struct Index {
     }
     if (path.length === 0 || path === '/') {
       path = '/index.html';
+    }
+    if (path.startsWith('/__preview/')) {
+      const token = path.substring('/__preview/'.length);
+      if (token.length === 0 || token.includes('/') || token.includes('\\') || token.includes('..')) {
+        return this.notFoundResponse();
+      }
+      const data = this.bridge.getPreviewData(token);
+      if (data === null) {
+        return this.notFoundResponse();
+      }
+      const response = new WebResourceResponse();
+      response.setResponseData(data);
+      response.setResponseEncoding('utf-8');
+      response.setResponseMimeType(this.bridge.getPreviewMime(token));
+      response.setResponseCode(200);
+      response.setReasonMessage('OK');
+      const previewHeaders: Array<Header> = [
+        { headerKey: 'Cache-Control', headerValue: 'no-store' },
+        { headerKey: 'X-Content-Type-Options', headerValue: 'nosniff' }
+      ];
+      response.setResponseHeader(previewHeaders);
+      response.setResponseIsReady(true);
+      return response;
     }
     if (!path.startsWith('/') || path.includes('..') || path.includes('\\')) {
       return this.notFoundResponse();
@@ -212,16 +246,19 @@ struct Index {
         .fileAccess(true)
         .domStorageAccess(true)
         .databaseAccess(true)
-        .onlineImageAccess(false)
+        // 必须允许图片加载：官方默认 true；false 会连原生同源 https 托管的预览图、data:/blob: 缩略图一起拦截
+        .onlineImageAccess(true)
         .zoomAccess(false)
         .overScrollMode(OverScrollMode.NEVER)
         .javaScriptProxy({
           object: this.bridge,
           name: 'ohosBaoxiao',
-          methodList: ['beginSave', 'appendChunk', 'finishSave', 'cancelSave'],
+          methodList: ['beginSave', 'appendChunk', 'finishSave', 'cancelSave', 'exitApp',
+            'beginOcr', 'appendOcrChunk', 'finishOcr', 'cancelOcr',
+            'beginPreview', 'appendPreviewChunk', 'cancelPreview'],
           controller: this.controller
         })
-        .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse => {
+        .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse | null => {
           return this.interceptRequest(event);
         })
         .onShowFileSelector((event: OnShowFileSelectorEvent): boolean => {

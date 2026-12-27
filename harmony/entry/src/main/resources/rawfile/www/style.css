@@ -619,3 +619,5 @@ img.broken{opacity:.35;filter:grayscale(1)}
   border-radius:50%;background:rgba(20,24,30,.6);color:#fff;font-size:20px;
   line-height:36px;z-index:3;cursor:pointer}
 .mclose:hover{background:rgba(20,24,30,.8)}
+.confirmbox{width:min(420px,90vw)}
+.confirmbox .cf-msg{margin:10px 0 16px;font-size:13.5px;line-height:1.65;color:var(--muted);white-space:pre-wrap;word-break:break-word}

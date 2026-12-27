@@ -1,7 +1,7 @@
-/* 离线外壳：首次装好后，断网也能打开（v1.5.3） */
-const SHELL = "baoxiao-web-v19";
-const ASSETS = ["./", "./index.html", "./app.js?v=20", "./style.css?v=20",
-                "./export.js?v=20", "./ocr.js?v=20",
+/* 离线外壳：首次装好后，断网也能打开（v1.5.5） */
+const SHELL = "baoxiao-web-v24";
+const ASSETS = ["./", "./index.html", "./app.js?v=25", "./style.css?v=25",
+                "./export.js?v=25", "./ocr.js?v=25",
                 "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", e => {

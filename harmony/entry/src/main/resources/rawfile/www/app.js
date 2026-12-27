@@ -1,13 +1,14 @@
 "use strict";
 
 /* ============================================================
-   差旅报销台账 · 鸿蒙 HAP 版（基于手机版 v1.5.2，鸿蒙版 v1.5.3）
+   差旅报销台账 · 鸿蒙 HAP 版（原生 Core Vision 优先 / PP-OCRv5 兜底，鸿蒙版 v1.5.5）
    数据全部存在本机 IndexedDB：不上传、不联网。
    ============================================================ */
 
 const DB_NAME = "baoxiao_v1";
 const DB_VER = 3;
-const APP_VERSION = "1.5.3";
+const APP_VERSION = "1.5.5";
+const APP_BUILD = "2026-12-27-2";
 const MAX_EDGE = 1800;
 const JPEG_Q = 0.92;
 const HOTEL_CAP = 200;
@@ -24,6 +25,13 @@ const num = n => (Math.round((+n||0)*100)/100).toLocaleString("zh-CN",{minimumFr
 const money = n => "¥" + num(n);
 const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : "id-" + Date.now() + "-" + Math.random().toString(16).slice(2));
+/* 金额输入允许千分位、全角/半角 ¥ 与空格 */
+const numVal = v => {
+  const s = String(v == null ? "" : v).replace(/[¥￥,\s]/g, "");
+  const n = parseFloat(s);
+  return Number.isFinite(n) ? n : 0;
+};
+const safeNamePart = s => String(s == null ? "" : s).replace(/[\\/:*?"<>|]/g, "_").trim() || "项目";
 
 /* ---------------------------------------------------------------- DB */
 let db = null;
@@ -91,6 +99,80 @@ window.__ohosSaveDone = function(token, result){
   if(done){ delete harmonySaveWaiters[token]; done(result); }
 };
 
+/* 鸿蒙原生优先 OCR：Core Vision Kit；不可用时自动回退 PP-OCRv5 Web */
+function hasHarmonyOcr(){
+  const b = window.ohosBaoxiao;
+  return !!(b && typeof b.beginOcr === "function" && typeof b.appendOcrChunk === "function"
+    && typeof b.finishOcr === "function" && typeof b.cancelOcr === "function");
+}
+const harmonyOcrWaiters = {};
+let nativeOcrDisabled = false, nativeOcrLastError = "";
+window.__ohosOcrDone = function(token, result){
+  const done = harmonyOcrWaiters[token];
+  if(done){ delete harmonyOcrWaiters[token]; done(String(result == null ? "" : result)); }
+};
+async function recognizeNative(blob){
+  if(nativeOcrDisabled || !hasHarmonyOcr()) return null;
+  const bridge = window.ohosBaoxiao;
+  let token = "";
+  try{
+    token = bridge.beginOcr("ocr.jpg");
+    if(!token) throw new Error("无法创建原生 OCR 临时文件");
+    const CHUNK = 256 * 1024;
+    for(let off = 0; off < blob.size; off += CHUNK){
+      const part = blob.slice(off, Math.min(blob.size, off + CHUNK));
+      const b64 = await blobToB64(part);
+      if(!bridge.appendOcrChunk(token, b64)) throw new Error("原生 OCR 分块发送失败");
+    }
+    const raw = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if(harmonyOcrWaiters[token]){
+          delete harmonyOcrWaiters[token];
+          try{ bridge.cancelOcr(token); }catch(e){}
+        }
+        reject(new Error("原生 OCR 超时"));
+      }, 30000);
+      harmonyOcrWaiters[token] = (value) => { clearTimeout(timer); resolve(value); };
+      try{ bridge.finishOcr(token); }catch(err){
+        delete harmonyOcrWaiters[token]; clearTimeout(timer); reject(err);
+      }
+    });
+    token = "";
+    if(raw.indexOf("__ERROR__:") === 0) throw new Error(raw.slice(10));
+    const obj = JSON.parse(raw);
+    const lines = [], items = [];
+    for(const block of (Array.isArray(obj.blocks) ? obj.blocks : [])){
+      for(const ln of (Array.isArray(block.lines) ? block.lines : [])){
+        const s = String(ln && ln.value != null ? ln.value : "").trim();
+        if(!s) continue;
+        const pts = Array.isArray(ln.cornerPoints) ? ln.cornerPoints : [];
+        const xs = pts.map(p => +p.x || 0), ys = pts.map(p => +p.y || 0);
+        const x = xs.length ? Math.min(...xs) : 0, y = ys.length ? Math.min(...ys) : 0;
+        const x2 = xs.length ? Math.max(...xs) : 0, y2 = ys.length ? Math.max(...ys) : 0;
+        lines.push(s);
+        items.push({text:s, score:1, poly: pts.map(p => [+p.x || 0, +p.y || 0]),
+          x, y, x2, y2, y1:y, w:x2-x, h:y2-y, cy:(y+y2)/2});
+      }
+    }
+    if(!lines.length && obj.value) obj.value.split(/\r?\n/).map(s => String(s).trim()).filter(Boolean).forEach(s => lines.push(s));
+    if(!lines.length) throw new Error("原生 OCR 未识别到文字");
+    return {lines, text: lines.join("\n"), items, rows: lines, engine: "harmony-corevision"};
+  }catch(err){
+    nativeOcrDisabled = true;
+    nativeOcrLastError = err && err.message ? err.message : String(err);
+    console.warn("原生 OCR 不可用，回退 PP-OCRv5 Web：", nativeOcrLastError);
+    try{ if(token) bridge.cancelOcr(token); }catch(e){}
+    return null;
+  }
+}
+window.__ocrNativeState = function(){ return {available:hasHarmonyOcr(), disabled:nativeOcrDisabled, lastError:nativeOcrLastError}; };
+
+async function recognizeBest(blob, maxWidth){
+  const native = await recognizeNative(blob);
+  if(native) return native;
+  return await OCR.recognize(blob, maxWidth);
+}
+
 /* ------------------------------------------------------------- utils */
 async function sha256(blob){
   const buf = await blob.arrayBuffer();
@@ -112,15 +194,115 @@ async function sha256(blob){
           bytes.length.toString(16).padStart(8,"0"));
 }
 
+/* 图片预览统一走 data URL：
+   鸿蒙 ArkWeb 对截获虚拟 HTTPS 页面里的 blob: 预览图兼容性不稳定，
+   而图片原始 Blob 的 arrayBuffer 可正常读取（OCR/导出同样依赖它）。 */
+const previewCache = new Map();
+const previewTokens = new Map();
+function mimeFromName(name){
+  const s = String(name || "").toLowerCase();
+  if(/\.pdf$/.test(s)) return "application/pdf";
+  if(/\.png$/.test(s)) return "image/png";
+  if(/\.webp$/.test(s)) return "image/webp";
+  if(/\.gif$/.test(s)) return "image/gif";
+  if(/\.bmp$/.test(s)) return "image/bmp";
+  if(/\.jpe?g$/.test(s)) return "image/jpeg";
+  if(/\.zip$/.test(s)) return "application/zip";
+  if(/\.json$/.test(s)) return "application/json";
+  return "";
+}
+function mimeOfBlob(blob, nameOrType){
+  const bt = (blob && blob.type) || "";
+  if(bt && bt !== "application/octet-stream") return bt;
+  const named = mimeFromName(nameOrType || "") || ((blob && blob.name) ? mimeFromName(blob.name) : "");
+  return named || bt || "application/octet-stream";
+}
+function imageMimeOf(blob, nameOrType){
+  const m = mimeOfBlob(blob, nameOrType);
+  return /^image\//i.test(m) ? m : "image/jpeg";
+}
+async function dataUrlOfBlob(blob, nameOrType){
+  const type = imageMimeOf(blob, nameOrType);
+  const b64 = await blobToB64(blob);
+  return `data:${type};base64,${b64}`;
+}
+/* 鸿蒙 ArkWeb 单独走原生托管预览：字节写入应用缓存，由原生 onInterceptRequest 以同源 https 返回，
+   绕开虚拟 HTTPS 页面里 blob:/data: 图片加载不稳定的问题。其它平台/普通浏览器仍走 data URL。 */
+function hasNativePreview(){
+  const b = window.ohosBaoxiao;
+  return !!(b && typeof b.beginPreview === "function" && typeof b.appendPreviewChunk === "function"
+    && typeof b.cancelPreview === "function");
+}
+async function nativePreviewUrl(blob, key, nameOrType){
+  const b = window.ohosBaoxiao;
+  let token = "";
+  try{
+    token = b.beginPreview(imageMimeOf(blob, nameOrType));
+    if(!token) return "";
+    const CH = 192 * 1024;                    // 3 的整数倍，分块 base64 独立可解
+    for(let off = 0; off < blob.size; off += CH){
+      const b64 = await blobToB64(blob.slice(off, Math.min(blob.size, off + CH)));
+      if(!b.appendPreviewChunk(token, b64)){
+        try{ b.cancelPreview(token); }catch(e){}
+        return "";
+      }
+    }
+    if(key) previewTokens.set(String(key), token);
+    return "https://baoxiao.local/__preview/" + token;
+  }catch(err){
+    console.warn("原生预览托管失败，回退 data URL", err);
+    try{ if(token) b.cancelPreview(token); }catch(e){}
+    return "";
+  }
+}
+function previewUrlFor(blob, key, nameOrType){
+  if(!blob) return Promise.resolve("");
+  const ck = String(key || "");
+  if(ck && previewCache.has(ck)) return previewCache.get(ck);
+  const job = (async () => {
+    if(hasNativePreview()){
+      const nativeUrl = await nativePreviewUrl(blob, ck, nameOrType);
+      if(nativeUrl) return nativeUrl;
+    }
+    return await dataUrlOfBlob(blob, nameOrType).catch(err => {
+      console.warn("预览图转换失败，回退本地 URL", err);
+      try{ return URL.createObjectURL(blob); }catch(e){ return ""; }
+    });
+  })();
+  if(ck){
+    previewCache.set(ck, job);
+    job.then(u => { if(!u) previewCache.delete(ck); });
+  }
+  return job;
+}
+function dropPreview(key){
+  if(!key) return;
+  const k = String(key);
+  const token = previewTokens.get(k);
+  if(token){
+    previewTokens.delete(k);
+    try{ window.ohosBaoxiao.cancelPreview(token); }catch(e){}
+  }
+  previewCache.delete(k);
+}
+function releaseLocalUrl(url){
+  if(url && /^blob:/i.test(String(url))){ try{ URL.revokeObjectURL(url); }catch(e){} }
+}
+function itemUsesSha(sha){
+  if(!sha) return false;
+  return (S.items || []).some(i => i.sha === sha || (i.shas || []).includes(sha));
+}
+
 async function decodeImage(file){
   if(window.createImageBitmap){
     try{ return await createImageBitmap(file); }catch(e){ /* 老浏览器走下面 */ }
   }
+  const url = await dataUrlOfBlob(file, file.type || file.name || "image/jpeg");
   return await new Promise((res, rej) => {
     const img = new Image();
     img.onload = () => res(img);
     img.onerror = () => rej(new Error("图片读不出来"));
-    img.src = URL.createObjectURL(file);
+    img.src = url;
   });
 }
 
@@ -180,6 +362,29 @@ let toastTimer;
 function toast(msg){
   const el = $("#toast"); el.textContent = msg; el.classList.add("on");
   clearTimeout(toastTimer); toastTimer = setTimeout(()=>el.classList.remove("on"), 2400);
+}
+
+/* ArkWeb 的自定义 Web 容器不保证 window.confirm 可用；统一用页面内确认框 */
+let confirmResolver = null;
+function closeUiConfirm(value){
+  const dlg = $("#dlgConfirm");
+  if(dlg) dlg.classList.remove("on");
+  const done = confirmResolver;
+  confirmResolver = null;
+  if(done) done(!!value);
+}
+function uiConfirm(message, opts){
+  return new Promise(resolve => {
+    if(confirmResolver) closeUiConfirm(false);
+    confirmResolver = resolve;
+    const o = opts || {};
+    $("#cfTitle").textContent = o.title || "确认";
+    $("#cfMsg").textContent = String(message || "");
+    const ok = $("#cfOk");
+    ok.textContent = o.okText || "确定";
+    ok.className = "btn " + (o.danger === false ? "primary" : "danger");
+    $("#dlgConfirm").classList.add("on");
+  });
 }
 
 /* ------------------------------------------------------------- rules */
@@ -277,9 +482,9 @@ async function loadProjects(selectId){
 }
 
 async function openProject(id){
-  S.pid = id;
   S.picked.clear();
   await clearBatch();
+  S.pid = id;
   S.project = await dbGet("projects", id);
   const all = await wrap(store("items").index("pid").getAll(id));
   S.items = all.sort((a,b)=> (a.date||"").localeCompare(b.date||"") || (a.created||0)-(b.created||0));
@@ -303,7 +508,8 @@ async function computeStats(pid){
     if(i.sha) used.add(i.sha);
     (i.shas || []).forEach(s => used.add(s));
   });
-  const invoice = all.filter(f => f.kind === "invoice").length;
+  /* 未点入账的批次发票 pending=true，不计入项目已存发票统计 */
+  const invoice = all.filter(f => f.kind === "invoice" && !f.pending).length;
   const shotSet = new Set(all.filter(f => f.kind !== "invoice" && used.has(f.sha)).map(f => f.sha));
   (S.batch.files || []).forEach(f => {
     if(f.kind !== "invoice" && f.sha && !used.has(f.sha)) shotSet.add(f.sha);
@@ -340,14 +546,11 @@ async function migrateLegacyFiles(){
 }
 
 /* 本项目全部发票：可预览、可单独删除 */
-let projInvUrls = [];
 async function renderProjectInvoices(){
   const box = $("#projInvList"), cnt = $("#projInvCount");
   if(!box) return;
-  projInvUrls.forEach(u => URL.revokeObjectURL(u));
-  projInvUrls = [];
   const all = (await dbAll("project_files"))
-    .filter(f => f.pid === S.pid && f.kind === "invoice")
+    .filter(f => f.pid === S.pid && f.kind === "invoice" && !f.pending)
     .sort((a,b) => (a.created||0) - (b.created||0));
   if(cnt) cnt.textContent = all.length;
   /* 图片发票不做历史补识别：OCR 对旧图容易误标；先把之前误标成「通用 ¥xxx」的清掉 */
@@ -361,22 +564,30 @@ async function renderProjectInvoices(){
     box.innerHTML = '<div class="note" style="padding:4px 2px">本项目还没有发票</div>';
     return;
   }
-  box.innerHTML = all.map(f => {
-    const isImg = f.w > 0 || ((f.blob && f.blob.type) || "").startsWith("image/");
+  /* 先立即渲染卡片（缩略图位置留空），再异步填入图片，避免预览转换期间列表空白/延迟 */
+  const cards = [];
+  for(const f of all){
+    const isImg = f.w > 0 || /^image\//i.test((f.blob && f.blob.type) || "") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name || "");
     let media = `<div class="pdf">PDF</div>`;
-    if(isImg && f.blob){
-      const u = URL.createObjectURL(f.blob); projInvUrls.push(u);
-      media = `<img src="${u}" data-u="${u}" alt="" onerror="this.classList.add('broken')">`;
-    }
+    if(isImg && f.blob) media = `<img data-key="${esc(f.key)}" alt="">`;
     const name = esc(f.label || f.name || "发票");
-    return `<div class="inv">
+    cards.push(`<div class="inv">
       ${media}
       <div class="nm" title="${esc(f.name || "")}">${name}</div>
       <button class="del" data-delkey="${esc(f.key)}" data-delsha="${esc(f.sha || "")}" title="删除这张发票">×</button>
-    </div>`;
-  }).join("");
-  box.querySelectorAll("img[data-u]").forEach(img => {
-    img.onclick = () => openMask([img.dataset.u], 0, []);
+    </div>`);
+  }
+  box.innerHTML = cards.join("");
+  box.querySelectorAll("img[data-key]").forEach(img => {
+    const rec = all.find(x => x.key === img.dataset.key);
+    if(!rec || !rec.blob) return;
+    const key = img.dataset.key;
+    previewUrlFor(rec.blob, rec.key, rec.name).then(u => {
+      if(!u || !img.isConnected) return;
+      img.src = u;
+      img.dataset.u = u;
+      img.onclick = () => openMask([img.src], 0, []);
+    }).catch(err => console.warn("项目发票预览失败", err));
   });
   /* 只有 PDF 有可靠文本层，才做补识别；每个 key 只试一次 */
   all.filter(f => !f.label && f.blob && /\.pdf$/i.test(f.name || "") && !ocrTried.has(f.key)).forEach(f => {
@@ -385,17 +596,20 @@ async function renderProjectInvoices(){
   });
   box.querySelectorAll("[data-delkey]").forEach(btn => {
     btn.onclick = async () => {
-      if(!confirm("删除这张发票？删除后导出不会再包含它。")) return;
-      await dbDel("project_files", btn.dataset.delkey);
-      /* 旧库 files 里还留着同一张图，启动时的迁移会把它补回来，所以一起删掉 */
-      if(btn.dataset.delsha){ try{ await dbDel("files", btn.dataset.delsha); }catch(e){} }
-      /* 批次条里如果有同一张，也要去掉，否则重新上传会提示“本批已经存过” */
+      if(!(await uiConfirm("删除这张发票？删除后导出不会再包含它。", {title:"删除发票", okText:"删除"}))) return;
+      const key = btn.dataset.delkey, sha = btn.dataset.delsha;
+      await dbDel("project_files", key);
+      dropPreview(key);
+      if(sha){ try{ await dbDel("files", sha); }catch(e){} }
       if(S.batch.invoices && S.batch.invoices.length){
         const before = S.batch.invoices.length;
-        S.batch.invoices = S.batch.invoices.filter(i => i.sha !== btn.dataset.delsha);
-        if(S.batch.invoices.length !== before) renderInvoices();
+        S.batch.invoices = S.batch.invoices.filter(i => i.key !== key && i.sha !== sha);
+        if(S.batch.invoices.length !== before){
+          renderInvoices();
+          updateAddBtn();
+        }
       }
-      ocrTried.delete(btn.dataset.delkey);
+      ocrTried.delete(key);
       S.stats = await computeStats(S.pid);
       await renderProjectInvoices();
       renderSum(); renderParams();
@@ -432,12 +646,19 @@ function renderInvoices(){
       const i = +btn.dataset.inv;
       const inv = S.batch.invoices[i];
       if(!inv) return;
-      if(inv.key) await dbDel("project_files", inv.key);
-      if(inv.url) URL.revokeObjectURL(inv.url);
+      if(inv.key){
+        await dbDel("project_files", inv.key);
+        dropPreview(inv.key);
+        if(inv.sha){ try{ await dbDel("files", inv.sha); }catch(e){} }
+        ocrTried.delete(inv.key);
+      }
+      releaseLocalUrl(inv.url);
       S.batch.invoices.splice(i, 1);
       S.stats = await computeStats(S.pid);
       renderInvoices();
-      renderSum();
+      updateAddBtn();
+      await renderProjectInvoices();
+      renderSum(); renderParams();
       toast("已删除发票");
     };
   });
@@ -512,8 +733,8 @@ async function renderRows(){
     if(sha){
       const f = await dbGet("project_files", fileKey(S.pid, sha));
       if(f && f.blob){
-        const url = URL.createObjectURL(f.blob);
-        thumb = `<img src="${url}" data-full="${url}" alt="" onerror="this.classList.add('broken')">`;
+        const url = await previewUrlFor(f.blob, f.key, f.name);
+        if(url) thumb = `<img src="${url}" data-full="${url}" alt="">`;
       } else if(f){
         thumb = '<div class="no">PDF</div>';
       }
@@ -551,7 +772,7 @@ async function renderRows(){
         const f = el.dataset.f;
         const it = S.items.find(x=>x.id === id);
         if(!it) return;
-        it[f] = (f === "amount" || f === "count") ? (parseFloat(el.value) || 0) : el.value;
+        it[f] = (f === "amount" || f === "count") ? numVal(el.value) : el.value;
         if(f === "cat"){
           it.name = "";
           const subEl = tr.querySelector('select[data-f="name"]');
@@ -573,7 +794,9 @@ async function renderRows(){
       const shas = it ? [...new Set([it.sha, ...(it.shas || [])].filter(Boolean))] : [];
       for(const sha of shas){
         if(!S.items.some(x => x.sha === sha || (x.shas || []).includes(sha))){
-          try{ await dbDel("project_files", fileKey(S.pid, sha)); }catch(e){}
+          const key = fileKey(S.pid, sha);
+          try{ await dbDel("project_files", key); }catch(e){}
+          dropPreview(key);
         }
       }
       S.stats = await computeStats(S.pid);
@@ -614,11 +837,65 @@ function renderSum(){
 }
 
 /* ------------------------------------------------------------- batch */
-async function clearBatch(purgeInvoices){
-  S.batch.urls.forEach(u=>URL.revokeObjectURL(u));
+/* 未点入账前，发票只属于当前批次：数据库记录带 pending 标记，不出现在项目已存发票/统计/导出 */
+async function commitBatchInvoices(){
   for(const inv of (S.batch.invoices || [])){
-    if(inv.url) URL.revokeObjectURL(inv.url);
-    if(purgeInvoices && inv.key){ try{ await dbDel("project_files", inv.key); }catch(e){} }
+    if(!inv.key) continue;
+    try{
+      const rec = await dbGet("project_files", inv.key);
+      if(rec && rec.pending){
+        delete rec.pending;
+        rec.posted = Date.now();
+        await dbPut("project_files", rec);
+      }
+      inv.pending = false;
+    }catch(e){ console.warn("发票入账提交失败", e); }
+  }
+}
+/* 启动/切换项目时清理上次未点入账的待提交发票，避免隐藏记录占用或挡住重新上传 */
+async function cleanupPendingInvoices(){
+  try{
+    const all = await dbAll("project_files");
+    for(const f of all){
+      if(f.kind === "invoice" && f.pending){
+        try{ await dbDel("project_files", f.key); }catch(e){}
+        dropPreview(f.key);
+        if(f.sha){ try{ await dbDel("files", f.sha); }catch(e){} }
+      }
+    }
+  }catch(e){ console.warn("清理待入账发票失败", e); }
+}
+
+async function clearBatch(purgeInvoices){
+  const pid = S.pid;
+  (S.batch.urls || []).forEach(u => releaseLocalUrl(u));
+  for(const f of (S.batch.files || [])) releaseLocalUrl(f.url);
+  /* 未入账的草稿截图：没有流水引用就清掉记录，避免遗留孤儿文件占空间/挡住重新上传 */
+  const shotShas = [...new Set((S.batch.files || [])
+    .filter(f => f.kind !== "invoice" && f.sha).map(f => f.sha))];
+  for(const sha of shotShas){
+    if(itemUsesSha(sha)) continue;
+    const key = fileKey(pid, sha);
+    try{
+      const rec = await dbGet("project_files", key);
+      if(rec && rec.kind !== "invoice"){
+        await dbDel("project_files", key);
+        dropPreview(key);
+      }
+    }catch(e){}
+  }
+  for(const inv of (S.batch.invoices || [])){
+    releaseLocalUrl(inv.url);
+    if(inv.key){
+      try{
+        const rec = await dbGet("project_files", inv.key);
+        /* 未提交的 pending 发票在清空/切项目/退出时丢弃；已入账的不动 */
+        if(purgeInvoices || (rec && rec.pending)){
+          if(rec) await dbDel("project_files", inv.key);
+          dropPreview(inv.key);
+        }
+      }catch(e){}
+    }
   }
   S.batch = {files:[], urls:[], drafts:[], invoices:[]};
   const d = $("#drafts"); if(d) d.innerHTML = "";
@@ -670,6 +947,7 @@ function addDraft(sha, url){
   S.batch.drafts.push({
     id: uid(), sha: sha || "", url: url || "",
     date: trip.dep_date || todayLocal(),
+    time: "",
     cat: "other", sub: "", subFree: "", amount: "", count: 1, memo: "",
     note: "", ocrDone: false
   });
@@ -694,7 +972,7 @@ function renderDrafts(){
               <input class="d-date" type="date" value="${esc(d.date)}" data-f="date" data-i="${i}">
             </div>
             <div class="d-row">
-              <input class="d-amt ${parseFloat(d.amount) > 0 ? "" : "missing"}" inputmode="decimal" placeholder="金额" value="${esc(d.amount)}" data-f="amount" data-i="${i}">
+              <input class="d-amt ${numVal(d.amount) > 0 ? "" : "missing"}" inputmode="decimal" placeholder="金额" value="${esc(d.amount)}" data-f="amount" data-i="${i}">
               <input class="d-memo" placeholder="说明" value="${esc(d.memo)}" data-f="memo" data-i="${i}">
             </div>
           </div>
@@ -737,6 +1015,7 @@ function renderDrafts(){
         }
         const free = box.querySelector(`.d-subfree[data-i="${i}"]`);
         if(free) free.remove();
+        checkCapWarn();
         return;
       }
       if(f === "sub"){
@@ -764,10 +1043,22 @@ function renderDrafts(){
     b.onclick = async ()=>{
       const i = +b.dataset.x;
       const d = S.batch.drafts.splice(i, 1)[0];
-      if(d && d.url) URL.revokeObjectURL(d.url);
+      if(d && d.url) releaseLocalUrl(d.url);
+      if(d && d.sha){
+        const stillDraft = S.batch.drafts.some(x => x.sha === d.sha);
+        if(!stillDraft && !itemUsesSha(d.sha)){
+          const key = fileKey(S.pid, d.sha);
+          try{
+            const rec = await dbGet("project_files", key);
+            if(rec && rec.kind !== "invoice"){ await dbDel("project_files", key); dropPreview(key); }
+          }catch(e){}
+          S.batch.files = (S.batch.files || []).filter(x => x.sha !== d.sha || x.kind === "invoice");
+        }
+      }
       S.stats = await computeStats(S.pid);
       renderDrafts();
       renderSum();
+      renderParams();
     };
   });
   box.querySelectorAll("img").forEach(img=>{
@@ -786,7 +1077,7 @@ function updateAddBtn(){
     return;
   }
   const drafts = S.batch.drafts;
-  const missing = drafts.filter(d => !(parseFloat(d.amount) > 0)).length;
+  const missing = drafts.filter(d => !(numVal(d.amount) > 0)).length;
   const ready = drafts.length - missing;
   const hasInv = (S.batch.invoices || []).length > 0;
   if(!drafts.length && !hasInv){
@@ -807,10 +1098,10 @@ function updateAddBtn(){
 function checkCapWarn(){
   const w = $("#capWarn");
   if(!w) return;
-  const over = S.batch.drafts.filter(d=>d.cat==="hotel" && (parseFloat(d.amount)||0) > 200);
+  const over = S.batch.drafts.filter(d=>d.cat==="hotel" && numVal(d.amount) > 200);
   if(over.length){
     w.classList.add("on");
-    w.innerHTML = `住宿 <b>单日封顶 ¥200</b>：${over.map(d=>`¥${num(d.amount)} → <b>¥200</b>`).join("、")}，超出部分不入表。`;
+    w.innerHTML = `住宿 <b>单日封顶 ¥200</b>：${over.map(d=>`¥${num(numVal(d.amount))} → <b>¥200</b>`).join("、")}，超出部分不入表。`;
   }else w.classList.remove("on");
 }
 
@@ -821,14 +1112,15 @@ async function addFiles(fileList, kind){
   $("#queueTip").textContent = "处理中…";
   for(const f of list){
     try{
-      let blob = null, w = 0, h = 0, ext = "";
       const ft = f.type || "";
-      const isPdf = ft === "application/pdf" || /\.pdf$/i.test(f.name || "");
-      const isImg = ft.startsWith("image/") || /\.(jpe?g|png|webp|heic|heif|bmp|gif)$/i.test(f.name || "");
+      const fname = f.name || "";
+      const isPdf = ft === "application/pdf" || /\.pdf$/i.test(fname);
+      const isImg = !isPdf && (ft.startsWith("image/") || /\.(jpe?g|png|webp|heic|heif|bmp|gif)$/i.test(fname));
+      if(!isPdf && !isImg) continue;
+      let blob = null, w = 0, h = 0, ext = "";
       if(isPdf){
-        if(kind !== "invoice"){ toast("PDF 只支持从「上传发票」进"); continue; }
         blob = f; ext = "pdf";
-      }else if(isImg){
+      }else{
         try{
           const c = await compress(f);
           if(c){ blob = c.blob; w = c.w; h = c.h; }
@@ -836,40 +1128,77 @@ async function addFiles(fileList, kind){
         /* 压缩失败也照常生成卡片：原图直接存档，识别不了就手填 */
         if(!blob){ blob = f; w = 0; h = 0; }
         ext = "img";
-      }else{
-        continue;
       }
+      /* PDF 从任意入口进来都只按发票存档，不记流水（与桌面端一致） */
+      const effectiveKind = isPdf ? "invoice" : kind;
       const sha = await sha256(blob);
       const key = fileKey(S.pid, sha);
-      let rec = await dbGet("project_files", key);
-      if(!rec){
-        rec = {key, pid: S.pid, sha,
-               name: f.name || (ext === "pdf" ? "发票.pdf" : "截图.jpg"),
-               kind, blob, w, h, created: Date.now()};
-        await dbPut("project_files", rec);
-      }
-      let url = "";
-      if(ext === "img"){ url = URL.createObjectURL(blob); S.batch.urls.push(url); }
-      S.batch.files.push({sha, name: f.name || "", kind, url});
-      if(kind !== "invoice"){
-        /* 同一张截图（同 sha）本批已有或已经入账过，直接跳过 */
-        if(S.items.some(i => i.sha === sha) || S.batch.drafts.some(d => d.sha === sha)){
+      const old = await dbGet("project_files", key);
+      const fallbackType = ft || mimeFromName(fname) || ((blob && blob.type) || "image/jpeg");
+      if(effectiveKind !== "invoice"){
+        /* 同一张截图（同 sha）本批已有、已经入账、或主/合并截图列表里已有，直接跳过 */
+        if(itemUsesSha(sha) || (S.batch.drafts || []).some(d => d.sha === sha)){
           toast("这张截图已经记过，已跳过");
           continue;
         }
+        if(old && old.kind === "invoice"){
+          toast("这张图已作为发票存档，不能再作为付款截图");
+          continue;
+        }
+        if(!old){
+          await dbPut("project_files", {key, pid: S.pid, sha,
+            name: fname || "截图.jpg", kind: "shot", blob, w, h, created: Date.now()});
+        }
+        const url = await previewUrlFor(blob, key, fallbackType);
+        S.batch.files.push({sha, name: fname || "", kind: "shot", url});
         addDraft(sha, url);
         added.shots.push(sha);
-      }
-      else{
-        /* 同一张发票本批已有、或本项目已经存过，直接跳过 */
-        if(S.batch.invoices.some(i => i.sha === sha)){ toast("这张发票本批已经存过"); continue; }
-        if(rec && rec.kind === "invoice"){ toast("这张发票本项目已经存过"); continue; }
-        const inv = {key, sha, name: f.name || "发票", url, isPdf: ext === "pdf"};
+      }else{
+        /* 同一张发票本批已有、或本项目在“本次上传之前”已经存过，才跳过；
+           不能把刚创建的 rec 当成历史记录，否则新发票永远提示“已经存过”。 */
+        if((S.batch.invoices || []).some(i => i.sha === sha)){
+          toast("这张发票本批已经存过");
+          continue;
+        }
+        if(old){
+          if(old.kind === "invoice"){
+            /* 兼容旧版缺陷/重复选择留下的“已存但不在本批”发票：
+               不弹死路提示，直接把它重新加入本批条并出现在项目发票列表里；
+               项目里仍只有一份记录，不会重复计数。 */
+            const oldType = mimeOfBlob(old.blob, old.name || "");
+            const oldIsPdf = oldType.includes("pdf") || /\.pdf$/i.test(old.name || "");
+            const oldUrl = oldIsPdf ? "" : await previewUrlFor(old.blob, key, old.name || oldType);
+            const oldInv = {key, sha, name: old.name || "发票", url: oldUrl, isPdf: oldIsPdf, label: old.label || ""};
+            S.batch.files.push({sha, name: oldInv.name, kind: "invoice", url: oldUrl});
+            S.batch.invoices.push(oldInv);
+            added.invoices.push(oldInv);
+            if(oldIsPdf) ocrTried.add(key);
+            if(!old.label) ocrInvoice(oldInv, old.blob);
+            toast("这张发票已在项目中，已加入本批列表");
+            continue;
+          }
+          if(itemUsesSha(sha)){
+            toast("这张图已作为付款截图入账，不能再作为发票存档");
+            continue;
+          }
+          /* 未入账的旧截图记录转为发票存档，避免无主记录把发票误判为重复 */
+          await dbDel("project_files", key);
+          dropPreview(key);
+        }
+        const recName = fname || (ext === "pdf" ? "发票.pdf" : "发票图片.jpg");
+        await dbPut("project_files", {key, pid: S.pid, sha, name: recName,
+          kind: "invoice", blob, w, h, pending: true, created: Date.now()});
+        renderProjectInvoices();                      // 未点入账前，本项目已存发票也立刻刷新显示
+        const url = ext === "img" ? await previewUrlFor(blob, key, fallbackType) : "";
+        S.batch.files.push({sha, name: recName, kind: "invoice", url});
+        const inv = {key, sha, name: recName, url, isPdf: ext === "pdf"};
         S.batch.invoices.push(inv);
         added.invoices.push(inv);
-        if(ext === "img") ocrInvoice(inv, blob);   // 识别消费概要+金额，改预览名
-        else ocrInvoice(inv, blob);                  // PDF 走文本层提取
-        toast("发票已存档：只留影像，不进流水、不计金额");
+        if(ext === "pdf") ocrTried.add(key);           // 新上传的 PDF 已在本批排队识别，项目列表不要重复排队
+        ocrInvoice(inv, blob);                        // 图片 OCR / PDF 文本层：识别概要+金额，改预览名
+        toast(isPdf && kind !== "invoice"
+          ? "PDF 已按发票存档，不单独记一笔"
+          : "发票已存档：只留影像，不进流水、不计金额");
       }
     }catch(err){ console.error(err); toast("处理失败：" + err.message); }
   }
@@ -933,14 +1262,16 @@ function ocrInvoice(inv, blob){
   if(!window.OCR && !window.pdfjsLib) return Promise.resolve();
   return queueOcr(async () => {
     let text = "";
+    let rows = null;
     if(inv.isPdf){
       text = await pdfText(blob);
     }else if(window.OCR){
-      const r = await OCR.recognize(blob, 1400);
+      const r = await recognizeBest(blob, 1400);
       text = r.text;
+      rows = r.lines;
     }
     if(!text) return;
-    const p = OCR.parse(text, text.split("\n"));
+    const p = OCR.parse(text, (rows && rows.length) ? rows : text.split("\n"));
     const fromName = (inv.name || "").replace(/\.pdf$/i, "").split("_").filter(Boolean);
     const nameGuess = fromName.length >= 3 ? fromName[2] : "";
     const name = (p.item || nameGuess || p.layoutName || "发票").slice(0, 16);
@@ -957,7 +1288,7 @@ function ocrInvoice(inv, blob){
 function autoFill(shas){
   const targets = (Array.isArray(shas) ? shas : [])
     .map(sha => S.batch.drafts.find(d => d.sha === sha))
-    .filter(d => d && !d.ocrDone && !(parseFloat(d.amount) > 0));
+    .filter(d => d && !d.ocrDone && !(numVal(d.amount) > 0));
   if(!targets.length || !window.OCR) return Promise.resolve();
   return queueOcr(async () => {
     for(const draft of targets){
@@ -966,11 +1297,12 @@ function autoFill(shas){
         $("#queueTip").textContent = "识别中…";
         const rec = await dbGet("project_files", fileKey(S.pid, draft.sha));
         if(!rec || !rec.blob) continue;
-        const r = await OCR.recognize(rec.blob);
+        const r = await recognizeBest(rec.blob);
         if(!r.lines.length){ draft.note = "没读到文字，手填即可"; renderDrafts(); continue; }
         const p = OCR.parse(r.text, r.lines);
         if(p.amount) draft.amount = p.amount.toFixed(2);
         if(p.date) draft.date = p.date;
+        if(p.time) draft.time = p.time;
         if(p.catAuto){
           draft.cat = p.cat;
           const list = subOptions(p.cat);
@@ -1089,7 +1421,7 @@ $("#pTask").onchange = e => {
   $("#" + id).addEventListener("change", e=>{
     const t = Object.assign({}, S.project.trip || {});
     let v = e.target.value;
-    if(key === "meal_override") v = (v === "" ? null : (parseFloat(v) || 0));
+    if(key === "meal_override") v = (v === "" ? null : numVal(v));
     t[key] = v;
     saveProject({trip: t});
   });
@@ -1116,7 +1448,10 @@ document.addEventListener("paste", e=>{
 $("#btnClear").onclick = async () => {
   await clearBatch(true);
   S.stats = await computeStats(S.pid);
+  renderDrafts();
   renderSum();
+  renderParams();
+  await renderProjectInvoices();
   toast("已清空本批（含本批发票）");
 };
 /* 大图预览：合并后的多张截图可以左右翻页 */
@@ -1146,7 +1481,7 @@ function maskStep(d){
 }
 function closeMask(){
   $("#mask").classList.remove("on");
-  maskUrls.forEach(u => URL.revokeObjectURL(u));
+  maskUrls.forEach(u => releaseLocalUrl(u));
   maskUrls = [];
   maskList = [];
 }
@@ -1155,7 +1490,10 @@ async function openItemShots(it){
   const urls = [];
   for(const sha of shas){
     const f = await dbGet("project_files", fileKey(S.pid, sha));
-    if(f && f.blob) urls.push(URL.createObjectURL(f.blob));
+    if(f && f.blob){
+      const u = await previewUrlFor(f.blob, f.key, f.name);
+      if(u) urls.push(u);
+    }
   }
   if(urls.length) openMask(urls, 0, urls);
 }
@@ -1176,7 +1514,7 @@ $("#btnAdd").onclick = async () => {
   if(!S.pid){ toast("先建项目"); return; }
   if(ocrPending > 0){ toast("还在识别，识别完再入账"); return; }
   const drafts = S.batch.drafts;
-  const missing = drafts.filter(d => !(parseFloat(d.amount) > 0));
+  const missing = drafts.filter(d => !(numVal(d.amount) > 0));
   if(missing.length){
     toast(`有 ${missing.length} 笔未填金额`);
     renderDrafts();
@@ -1188,27 +1526,29 @@ $("#btnAdd").onclick = async () => {
     /* 只上传了发票：已经存档，点入账就当“结束本批”，不再要求金额 */
     if(S.batch.invoices.length){
       const n = S.batch.invoices.length;
+      await commitBatchInvoices();                 // 点击入账：本批发票此时才进入项目已存发票
       await clearBatch();
       S.stats = await computeStats(S.pid);
-      renderSum(); renderParams();
+      renderSum(); renderParams(); renderDrafts();
       await renderProjectInvoices();
       toast(`发票已存档 ${n} 张（不单独记账）`);
       return;
     }
     toast("金额还没填"); return;
   }
-  const today = new Date().toISOString().slice(0,10);
+  const today = todayLocal();
   let skipped = 0;
   for(const d of drafts){
-    const amount = Math.round(parseFloat(d.amount) * 100) / 100;
+    const amount = Math.round(numVal(d.amount) * 100) / 100;
     const day = d.date || today;
-    /* 内容去重：同一天、同一大类、同一金额，视为同一笔订单 */
-    const dup = S.items.find(i => i.date === day && i.cat === d.cat &&
-      Math.abs((+i.amount || 0) - amount) < 0.005);
+    /* 去重必须带交易时间：同天同额但时间不同是两笔；没有时间的记录不按同额拦截 */
+    const dup = d.time ? S.items.find(i => i.date === day && i.cat === d.cat && i.time === d.time &&
+      Math.abs((+i.amount || 0) - amount) < 0.005) : null;
     if(dup){ skipped++; continue; }
     const it = {
       id: uid(), pid: S.pid,
       date: day,
+      time: d.time || "",
       cat: d.cat,
       name: d.sub === "__custom" ? (d.subFree || "").trim() : (d.sub || ""),
       amount: d.cat === "hotel" ? Math.min(amount, HOTEL_CAP) : amount,
@@ -1222,9 +1562,11 @@ $("#btnAdd").onclick = async () => {
     S.items.push(it);
   }
   S.items.sort((a,b)=> (a.date||"").localeCompare(b.date||"") || (a.created||0)-(b.created||0));
+  await commitBatchInvoices();                    // 与截图一起提交的发票，在入账时转为项目已存发票
   await clearBatch();
   S.stats = await computeStats(S.pid);
   renderAll();
+  await renderProjectInvoices();
   toast(skipped ? `已入账 ${drafts.length - skipped} 笔，跳过 ${skipped} 笔疑似重复` : `已入账 ${drafts.length} 笔`);
 };
 
@@ -1237,7 +1579,7 @@ $("#btnManual").onclick = () => {
 $("#btnMerge").onclick = async () => {
   const ids = [...S.picked];
   if(ids.length < 2){ toast("先勾选两笔以上"); return; }
-  if(!confirm(`把选中的 ${ids.length} 笔并成一笔？金额相加、张数相加。`)) return;
+  if(!(await uiConfirm(`把选中的 ${ids.length} 笔并成一笔？金额相加、张数相加。`, {title:"合并所选", okText:"合并"}))) return;
   const picked = S.items.filter(i=>ids.includes(i.id));
   const keep = picked[0];
   keep.amount = Math.round(picked.reduce((s,i)=>s + (+i.amount||0), 0) * 100) / 100;
@@ -1324,25 +1666,27 @@ async function saveBlob(blob, filename){
   return await saveBlobHarmony(blob, filename);
 }
 
-async function collectFiles(){
-  // 入过账的截图 + 所有发票，按上传先后
+async function storageFilesForExport(){
   const used = new Set();
   S.items.forEach(i => {
     if(i.sha) used.add(i.sha);
     (i.shas || []).forEach(s => used.add(s));
   });
-  const all = (await dbAll("project_files"))
-    .filter(f => f.pid === S.pid)
+  return (await dbAll("project_files"))
+    .filter(f => f.pid === S.pid && f.blob && !f.pending && (f.kind === "invoice" || used.has(f.sha)))
     .sort((a,b)=>(a.created||0)-(b.created||0));
+}
+
+async function collectFiles(){
+  // 入过账的截图 + 所有发票，按上传先后
+  const all = await storageFilesForExport();
   const out = [];
   for(const f of all){
-    if(f.kind !== "invoice" && !used.has(f.sha)) continue;
-    if(!f.blob) continue;
     const buf = new Uint8Array(await f.blob.arrayBuffer());
-    const type = (f.blob && f.blob.type) || "";
+    const type = mimeOfBlob(f.blob, f.name);
     const isPdf = type.includes("pdf") || /\.pdf$/i.test(f.name || "");
     /* 压缩后统一存成 JPEG，扩展名要看 blob.type，不能只看文件名 */
-    const isPng = type.includes("png") || (!type && /\.png$/i.test(f.name || ""));
+    const isPng = type.includes("png");
     out.push({sha:f.sha, kind:f.kind || "shot",
               ext: isPdf ? "pdf" : (isPng ? "png" : "jpeg"),
               data: buf, w: f.w || 0, h: f.h || 0});
@@ -1355,15 +1699,17 @@ $("#btnXlsx").onclick = async () => {
   if(!S.project){ toast("先选项目"); return; }
   if(!S.items.length){ toast("还没有记录"); return; }
   if(exporting) return;
-  const pre = summary(S.project, S.items);
-  if(pre.rows > 32) toast(`报销笔数 ${pre.rows} 超过表格 32 行，超出部分不会写入`);
+  const builtForCheck = BXExport.buildEntries(S.project, S.items);
+  const counts = Object.keys(builtForCheck.buckets).map(k => builtForCheck.buckets[k].length);
+  const overCount = counts.reduce((s, n) => s + Math.max(0, n - 32), 0);
+  if(overCount > 0) toast(`有类别超过 32 行，${overCount} 笔超出部分不会写入表格`);
   exporting = true;
   try{
     showBusy("正在生成 Excel 台账…");
     const tpl = await (await fetch("template/template.xlsx")).arrayBuffer();
     const files = await collectFiles();
     const out = await BXExport.buildWorkbook(tpl, S.project, S.items, files);
-    const name = `${S.project.name}_台账_${new Date().toISOString().slice(0,10)}.xlsx`;
+    const name = `${safeNamePart(S.project.name)}_台账_${todayLocal()}.xlsx`;
     const where = await saveBlob(new Blob([out], {type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}), name);
     if(where === "已取消"){ toast("已取消导出"); return; }
     showSaved(where);
@@ -1384,7 +1730,7 @@ $("#btnPdf").onclick = async () => {
     if(!invs.length){ toast("还没有上传发票"); return; }
     showBusy(`正在合成 ${invs.length} 张发票…`);
     const res = await BXExport.buildPdf(files);
-    const name = `${S.project.name}_票据A5_${new Date().toISOString().slice(0,10)}.pdf`;
+    const name = `${safeNamePart(S.project.name)}_票据A5_${todayLocal()}.pdf`;
     const where = await saveBlob(new Blob([res.data], {type:"application/pdf"}), name);
     if(where === "已取消"){ toast("已取消导出"); return; }
     showSaved(where);
@@ -1396,13 +1742,28 @@ $("#btnPdf").onclick = async () => {
 };
 
 /* ------------------------------------------------------ export/import */
-function blobToB64(blob){
-  return new Promise((res, rej) => {
-    const fr = new FileReader();
-    fr.onload = () => res(String(fr.result).split(",")[1] || "");
-    fr.onerror = rej;
-    fr.readAsDataURL(blob);
-  });
+async function blobToB64(blob){
+  /* 直接读 arrayBuffer，不依赖 FileReader 对特殊来源 File 的兼容性 */
+  try{
+    const buf = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    /* 小分块调用 fromCharCode，兼容 ArkWeb 较小的函数参数上限 */
+    const CH = 4096;
+    let bin = "";
+    for(let i = 0; i < bytes.length; i += CH){
+      const chunk = bytes.subarray(i, Math.min(bytes.length, i + CH));
+      for(let j = 0; j < chunk.length; j++) bin += String.fromCharCode(chunk[j]);
+    }
+    return btoa(bin);
+  }catch(err){
+    console.warn("arrayBuffer/base64 失败，尝试 FileReader", err);
+    return await new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => { const s = String(fr.result || ""); const i = s.indexOf(","); res(i >= 0 ? s.slice(i + 1) : ""); };
+      fr.onerror = () => rej(fr.error || err);
+      fr.readAsDataURL(blob);
+    });
+  }
 }
 function b64ToBlob(b64, type="image/jpeg"){
   const bin = atob(b64);
@@ -1415,9 +1776,8 @@ $("#btnPack").onclick = async () => {
   if(!S.project){ toast("先选项目"); return; }
   if(!window.JSZip){ toast("打包组件未加载，请重开应用"); return; }
   const items = S.items;
-  const mine = (await dbAll("project_files"))
-    .filter(f => f.pid === S.pid)
-    .sort((a,b) => (a.created||0) - (b.created||0));
+  const mine = await storageFilesForExport();
+  const stem = safeNamePart(S.project.name);
   const meta = {
     format: "baoxiao-pack", version: 1,
     exported_at: new Date().toISOString(),
@@ -1426,11 +1786,12 @@ $("#btnPack").onclick = async () => {
   const zip = new JSZip();
   for(const f of mine){
     if(!f.blob) continue;
-    const type = (f.blob && f.blob.type) || "";
+    const type = mimeOfBlob(f.blob, f.name);
     const ext = type.includes("pdf") ? "pdf" : (type.includes("png") ? "png" : "jpg");
     const path = `images/${f.sha}.${ext}`;
     zip.file(path, f.blob);
-    meta.files.push({sha: f.sha, name: f.name, kind: f.kind, w: f.w, h: f.h, path});
+    meta.files.push({sha: f.sha, name: f.name, kind: f.kind, type, label: f.label || "",
+      w: f.w || 0, h: f.h || 0, path});
   }
   zip.file("data.json", JSON.stringify(meta, null, 2));
   /* 合并后的 Excel 台账 + A5 票据 PDF 也一起打进去 */
@@ -1440,12 +1801,12 @@ $("#btnPack").onclick = async () => {
     const forExport = await collectFiles();
     const tpl = await (await fetch("template/template.xlsx")).arrayBuffer();
     const wbData = await BXExport.buildWorkbook(tpl, S.project, S.items, forExport);
-    zip.file(`${S.project.name}_台账.xlsx`, wbData);
+    zip.file(`${stem}_台账.xlsx`, wbData);
     wbOk = true;
     if(forExport.some(f => f.kind === "invoice")){
       showBusy("正在生成票据 A5 PDF…");
       const pdfRes = await BXExport.buildPdf(forExport);
-      zip.file(`${S.project.name}_票据A5.pdf`, pdfRes.data);
+      zip.file(`${stem}_票据A5.pdf`, pdfRes.data);
       pdfOk = true;
     }
   }catch(err){
@@ -1456,7 +1817,7 @@ $("#btnPack").onclick = async () => {
     showBusy("正在压缩并写入数据包…");
     const blob = await zip.generateAsync({type:"blob", compression:"DEFLATE",
       compressionOptions:{level:6}});
-    const name = `${S.project.name}.zip`;
+    const name = `${stem}.zip`;
     where = await saveBlob(blob, name);
   }catch(err){
     console.error(err);
@@ -1475,13 +1836,14 @@ $("#btnPack").onclick = async () => {
 $("#btnPackJson").onclick = async () => {
   if(!S.project){ toast("先选项目"); return; }
   const items = S.items;
-  const mine = (await dbAll("project_files"))
-    .filter(f => f.pid === S.pid)
-    .sort((a,b) => (a.created||0) - (b.created||0));
+  const mine = await storageFilesForExport();
+  const stem = safeNamePart(S.project.name);
   const files = [];
   for(const f of mine){
     if(!f.blob) continue;
-    files.push({sha:f.sha, name:f.name, kind:f.kind, w:f.w, h:f.h, data: await blobToB64(f.blob)});
+    const type = mimeOfBlob(f.blob, f.name);
+    files.push({sha:f.sha, name:f.name, kind:f.kind, type, label:f.label || "",
+      w:f.w || 0, h:f.h || 0, data: await blobToB64(f.blob)});
   }
   const pack = {
     format: "baoxiao-pack", version: 1,
@@ -1489,7 +1851,7 @@ $("#btnPackJson").onclick = async () => {
     project: S.project, items, files
   };
   const blob = new Blob([JSON.stringify(pack)], {type:"application/json"});
-  const name = `${S.project.name}.json`;
+  const name = `${stem}.json`;
   try{
     const where = await saveBlob(blob, name);
     if(where === "已取消"){ toast("已取消导出"); return; }
@@ -1528,10 +1890,16 @@ $("#importFile").onchange = async e => {
     p.name = (p.name || "导入项目") + "（导入）";
     await dbPut("projects", p);
     for(const fl of pack.files || []){
+      if(!fl || !fl.sha || fl.data == null) continue;
       const key = fileKey(p.id, fl.sha);
       if(!(await dbGet("project_files", key))){
+        const typ = (typeof fl.type === "string" && fl.type)
+          ? fl.type
+          : (mimeFromName(fl.name || "") || mimeFromName(fl.path || "")
+             || (fl.kind === "invoice" ? "application/pdf" : "image/jpeg"));
         await dbPut("project_files", {key, pid: p.id, sha: fl.sha, name: fl.name,
-          kind: fl.kind, w: fl.w, h: fl.h, blob: b64ToBlob(fl.data), created: Date.now()});
+          kind: fl.kind, label: fl.label || "", w: fl.w || 0, h: fl.h || 0,
+          blob: b64ToBlob(fl.data, typ), created: Date.now()});
       }
     }
     for(const it of pack.items || []){
@@ -1544,12 +1912,16 @@ $("#importFile").onchange = async e => {
 
 $("#btnDelete").onclick = async () => {
   if(!S.project) return;
-  if(!confirm(`删除项目「${S.project.name}」？记录和图片都会从本机删除。`)) return;
-  if(!confirm("再确认一次：删除后无法恢复。")) return;
+  if(!(await uiConfirm(`删除项目「${S.project.name}」？记录和图片都会从本机删除。`, {title:"删除项目", okText:"继续"}))) return;
+  if(!(await uiConfirm("再确认一次：删除后无法恢复。", {title:"再次确认", okText:"删除项目"}))) return;
+  await clearBatch(true);
   const id = S.pid;
   for(const it of S.items) await dbDel("items", it.id);
   const files = (await dbAll("project_files")).filter(f => f.pid === id);
-  for(const f of files) await dbDel("project_files", f.key);
+  for(const f of files){
+    await dbDel("project_files", f.key);
+    dropPreview(f.key);
+  }
   await dbDel("projects", id);
   S.pid = null; S.project = null; S.items = []; S.stats = {invoice:0, shot:0};
   await loadProjects();
@@ -1589,14 +1961,18 @@ async function loadSubs(){
   try{
     await openDB();
     await migrateLegacyFiles();
+    await cleanupPendingInvoices();
     await loadSubs();
     await loadProjects();
     renderDrafts();
     updateBarTip();
-    /* 第一次安装或每次升级后，主动弹出使用说明，5 秒后才能关闭 */
+    /* 第一次安装或每次升级后，主动弹出使用说明，10 秒后才能关闭 */
     try{
-      const seen = localStorage.getItem("bx_seen_version");
-      if(seen !== APP_VERSION){
+      /* 每次发版/重新打包用独立的 build 标记；同版本号重装新包也能重新弹出一次使用说明 */
+      const tag = APP_VERSION + "|" + APP_BUILD;
+      const seen = localStorage.getItem("bx_seen_build");
+      if(seen !== tag){
+        localStorage.setItem("bx_seen_build", tag);
         localStorage.setItem("bx_seen_version", APP_VERSION);
         showAbout(true);
       }
@@ -1623,32 +1999,62 @@ function hideBusy(){
 }
 
 /* ------------------------------------------------------------ 弹窗关闭按钮 */
+const cfOk = $("#cfOk"), cfCancel = $("#cfCancel");
+if(cfOk) cfOk.onclick = () => closeUiConfirm(true);
+if(cfCancel) cfCancel.onclick = () => closeUiConfirm(false);
 const newX = $("#newCloseX");
 if(newX) newX.onclick = () => $("#dlgNew").classList.remove("on");
 const maskX = $("#maskClose");
 if(maskX) maskX.onclick = () => closeMask();
 
 /* ------------------------------------------------------------ 鸿蒙返回键
-   首次启动使用说明倒计时期间：返回不关闭
-   其它弹窗 / 大图：返回关闭
-   主界面：两次返回退出 */
-let backArmed = false;
+   首次启动/升级的使用说明倒计时期间：返回不关闭
+   其它弹窗 / 大图预览：返回关闭
+   导出处理中：返回不中断、不退出
+   主界面：2 秒内连按两次返回才主动调用原生退出
 
-/* ------------------------------------------------------------ 原生返回键入口
-   EntryAbility.onBackPressed() 会调用 window.__handleBack()：
-   返回 true = 已处理（关闭弹窗/大图/提示再次返回），false = 交给系统退出 */
+   原生 WebBackRouter 只负责把返回事件转进来，不再根据 JS 回调的返回值直接退出；
+   退出动作只由本页第二次返回时显式调用 ohosBaoxiao.exitApp() 触发。 */
+let backArmed = false, backTimer = null;
+function disarmBack(){
+  backArmed = false;
+  if(backTimer){ clearTimeout(backTimer); backTimer = null; }
+}
+function requestNativeExit(){
+  const bridge = window.ohosBaoxiao;
+  if(bridge && typeof bridge.exitApp === "function"){
+    try{ bridge.exitApp(); return true; }catch(e){ console.warn("退出桥调用失败", e); }
+  }
+  return false;
+}
 window.__handleBack = function(){
+  const cfEl = $("#dlgConfirm");
+  if(cfEl && cfEl.classList.contains("on")){
+    closeUiConfirm(false);
+    disarmBack();
+    return true;
+  }
   const maskEl = $("#mask");
-  if(maskEl && maskEl.classList.contains("on")){ closeMask(); return true; }
+  if(maskEl && maskEl.classList.contains("on")){ closeMask(); disarmBack(); return true; }
   const abEl = $("#dlgAbout");
   if(abEl && abEl.classList.contains("on")){
     return true;   // 使用说明只能点「知道了」关闭，返回键不关
   }
   const nwEl = $("#dlgNew");
-  if(nwEl && nwEl.classList.contains("on")){ nwEl.classList.remove("on"); return true; }
-  if(backArmed){ return false; }                     // 第二次返回：退出
+  if(nwEl && nwEl.classList.contains("on")){
+    nwEl.classList.remove("on");
+    disarmBack();
+    return true;
+  }
+  const busyEl = $("#busy");
+  if(busyEl && !busyEl.hidden) return true;          // 导出处理中：忽略返回，避免中断/退出
+  if(backArmed){
+    disarmBack();
+    requestNativeExit();                             // 第二次返回：由页面显式请求原生退出
+    return false;
+  }
   backArmed = true;
   toast("再按一次返回退出");
-  setTimeout(() => { backArmed = false; }, 2000);
+  backTimer = setTimeout(() => { backArmed = false; backTimer = null; }, 2000);
   return true;
 };
