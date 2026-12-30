@@ -1,14 +1,14 @@
 "use strict";
 
 /* ============================================================
-   差旅报销台账 · 鸿蒙 HAP 版（原生 Core Vision 优先 / PP-OCRv5 兜底，鸿蒙版 v1.5.5）
+   差旅报销台账 · 鸿蒙 HAP 版（原生 Core Vision 优先 / PP-OCRv5 兜底，鸿蒙版 v1.5.6）
    数据全部存在本机 IndexedDB：不上传、不联网。
    ============================================================ */
 
 const DB_NAME = "baoxiao_v1";
 const DB_VER = 3;
-const APP_VERSION = "1.5.5";
-const APP_BUILD = "2026-12-27-2";
+const APP_VERSION = "1.5.6";
+const APP_BUILD = "2026-12-28-1";
 const MAX_EDGE = 1800;
 const JPEG_Q = 0.92;
 const HOTEL_CAP = 200;

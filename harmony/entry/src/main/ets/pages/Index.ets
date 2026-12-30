@@ -233,8 +233,18 @@ struct Index {
     options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
     options.maxSelectNumber = 50;
     const photoPicker = new photoAccessHelper.PhotoViewPicker();
-    const result: photoAccessHelper.PhotoSelectResult = await photoPicker.select(options);
-    event.result.handleFileList(result.photoUris);
+    try {
+      const result: photoAccessHelper.PhotoSelectResult = await photoPicker.select(options);
+      event.result.handleFileList(result.photoUris);
+    } catch (err) {
+      const error = err as BusinessError;
+      hilog.error(DOMAIN, TAG, 'photoPicker.select failed: code=%{public}d, message=%{public}s',
+        error.code, error.message);
+      try {
+        event.result.handleFileList([]);
+      } catch (inner) {
+      }
+    }
   }
 
   build() {

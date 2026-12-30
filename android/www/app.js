@@ -7,8 +7,8 @@
 
 const DB_NAME = "baoxiao_v1";
 const DB_VER = 3;
-const APP_VERSION = "1.5.5";
-const APP_BUILD = "2026-12-27-2";
+const APP_VERSION = "1.5.6";
+const APP_BUILD = "2026-12-28-1";
 const MAX_EDGE = 1800;
 const JPEG_Q = 0.92;
 const HOTEL_CAP = 200;

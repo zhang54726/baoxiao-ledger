@@ -8,6 +8,13 @@
 **/.idea/
 *.pyc
 local.properties
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.cer
+*.p7b
+*.csr
 
 # Local temporary workspaces
 _tmp/

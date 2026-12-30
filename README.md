@@ -4,7 +4,7 @@
 
 - 作者：zjr
 - 支持平台：Windows、Android、HarmonyOS
-- 当前版本：Windows v1.6.2 / Android v1.5.5 / HarmonyOS v1.5.5
+- 当前版本：Windows v1.6.3 / Android v1.5.6 / HarmonyOS v1.5.6
 
 ## 一、软件简介
 
@@ -20,10 +20,10 @@
 
 | 平台 | 版本 | 下载文件 | 系统要求 |
 |---|---|---|---|
-| Windows | v1.6.2 | `baoxiao_windows_v1.6.2_portable_with_ocr.zip`（含 OCR） | Windows 10/11 x64；Win7 见兼容版 |
-| Windows 7 兼容版 | v1.6.2 | `baoxiao_windows_v1.6.2_win7.zip` | Windows 7 SP1 x64 |
-| Android | v1.5.5 | `baoxiao_android_v1.5.5.apk` | 最低 API 22（Android 5.1）；建议 Android 8.0 及以上 |
-| HarmonyOS | v1.5.5 | `baoxiao_harmony_v1.5.5_unsigned.hap`（未签名） | HarmonyOS NEXT / API 26 目标版本 |
+| Windows | v1.6.3 | `baoxiao_windows_v1.6.3_portable_with_ocr.zip`（含 OCR） | Windows 10/11 x64；Win7 见兼容版 |
+| Windows 7 兼容版 | v1.6.3 | `baoxiao_windows_v1.6.3_win7.zip` | Windows 7 SP1 x64 |
+| Android | v1.5.6 | `baoxiao_android_v1.5.6.apk`（正式发布签名，包名 `com.zjr.baoxiao.android`） | 最低 API 22（Android 5.1）；建议 Android 8.0 及以上 |
+| HarmonyOS | v1.5.6 | `baoxiao_harmony_v1.5.6_unsigned.hap`（未签名） | 最低 HarmonyOS 6.0.1（API 21）；目标 API 26.0.0 |
 
 ### Windows
 
@@ -37,19 +37,24 @@
 1. 安装 APK。首次安装需在系统设置中允许「安装未知来源应用」。
 2. 首次打开自动弹出使用说明，10 秒倒计时结束后可点「知道了」。
 3. 数据全部保存在手机本机，卸载或清除应用数据会清空项目。
+4. v1.5.6 起 APK 使用正式发布签名，后续同签名版本可直接覆盖升级并保留数据。Android 包名从 `com.zjr.baoxiao` 改为 `com.zjr.baoxiao.android`，避免与同名鸿蒙原生应用在同一设备上冲突；此前安卓版（Debug 或旧包名）与新包不互通：请先在旧版导出数据包/JSON，卸载旧版后安装 v1.5.6，再导入。
 
 ### HarmonyOS
 
 **关于未签名 HAP：**
 
 Releases 中的鸿蒙安装包是未签名 HAP（文件名带 `unsigned`）。仓库只提供源码和未签名构建产物，签名由使用者用个人华为开发者账号完成。
-- **模拟器**：可在 DevEco Studio 的 Device Manager 中将 HAP 拖入模拟器，或使用命令 `hdc install baoxiao_harmony_v1.5.5_unsigned.hap`。
+- **模拟器**：可在 DevEco Studio 的 Device Manager 中将 HAP 拖入模拟器，或使用命令 `hdc install baoxiao_harmony_v1.5.6_unsigned.hap`。
 - **鸿蒙真机**：系统只安装已签名应用，未签名 HAP 需先签名：
   1. **侧载/自签工具**：使用 Auto-Installer（小白调试助手）、DevEco Testing 等工具，手机开启「开发者模式」和「USB 调试」，在工具中登录华为账号，选择 HAP 完成签名并安装。部分签名服务需要中国大陆网络；自签名证书有有效期，到期后重新签名安装。
   2. **DevEco Studio 自动签名（推荐）**：用 DevEco Studio 打开仓库中的 `harmony/` 工程，连接已开启开发者模式和 USB 调试的鸿蒙手机；进入 **File → Project Structure → Signing Configs**，登录华为账号并勾选 **Automatically generate signature**，然后点击 **Run**，由 DevEco 完成签名并安装。
-  3. **官方 hap-sign-tool**：已具备个人签名材料时，使用自己的 `.p12` 密钥库、`.cer` 调试证书和 `.p7b` 调试 Profile，通过 `hap-sign-tool` 的 `sign-app` 命令签名后再用 `hdc install` 安装。Profile 中的包名需与 HAP 的 `com.example.baoxiao` 一致，并包含目标设备的 UDID。
+  3. **官方 hap-sign-tool**：已具备个人签名材料时，使用自己的 `.p12` 密钥库、`.cer` 调试证书和 `.p7b` 调试 Profile，通过 `hap-sign-tool` 的 `sign-app` 命令签名后再用 `hdc install` 安装。Profile 中的包名需与 HAP 的 `com.zjr.baoxiao` 一致，并包含目标设备的 UDID。
 
-当前 HAP 使用 `bundleName: com.example.baoxiao`，版本 `1.5.5`，目标 SDK HarmonyOS 26.0.0（API 26）。仓库不包含任何签名证书、私钥或华为账号信息。
+当前 HAP 使用 `bundleName: com.zjr.baoxiao`（vendor `zjr`），版本 `1.5.6`，最低兼容 HarmonyOS 6.0.1（API 21），目标 SDK HarmonyOS 26.0.0（API 26）。仓库不包含任何签名证书、私钥或华为账号信息。
+
+> v1.5.5 起鸿蒙包名由 `com.example.baoxiao` 改为 `com.zjr.baoxiao`，属于新的应用身份。已安装旧版的用户请先在旧版中「导出数据包/JSON」，安装新包后再导入；旧版 HAP 保留作历史版本。
+
+> GitHub Releases 提供未签名 HAP，供开发者和用户自行签名侧载测试；华为应用市场正式版使用 AGC 签名发布的 `.app`，签名私钥与证书不进入仓库。
 
 ## 三、使用说明
 
@@ -141,6 +146,21 @@ Releases 中的鸿蒙安装包是未签名 HAP（文件名带 `unsigned`）。�
 等待处理完成提示；大图片会在上传时自动压缩，导出数据包会按顺序生成 Excel、票据 PDF 和 zip。
 
 ## 五、更新日志
+
+### 鸿蒙版 v1.5.6（2026-12-28）
+
+- 应用包名正式化，版本更新至 v1.5.6；包含 v1.5.5 的全部 OCR、预览、返回键、发票入账、确认框、Excel 列宽修复。
+- v1.5.6 首次打开重新弹出使用说明；从旧包名 `com.example.baoxiao` 升级请先导出数据包/JSON，再安装新包并导入。
+
+### Android 版 v1.5.6（2026-12-28）
+
+- 启用正式发布签名（非 Debug），支持后续同签名版本覆盖升级并保留数据；此前 Debug 签名版本需先导出备份、卸载后安装并导入。
+- Android 包名调整为 `com.zjr.baoxiao.android`，与鸿蒙原生包 `com.zjr.baoxiao` 区分，可在同一设备/卓易通环境并存；旧安卓包 `com.zjr.baoxiao` 的项目需导出后在新包装入。
+- 版本更新至 v1.5.6，首次打开重新弹出使用说明；包含 v1.5.5 的 OCR、发票、确认框、预览、图标与 Excel 列宽修复。
+
+### Windows 版 v1.6.3（2026-12-28）
+
+- 版本更新至 v1.6.3；包含同额不同交易时间不再判重、导出 Excel 列宽自动适配、首次启动重新显示使用说明。
 
 ### 鸿蒙版 v1.5.5（2026-12-27）
 

@@ -12,12 +12,12 @@
 <link rel="apple-touch-icon" href="/icon-192.png">
 <link rel="icon" type="image/png" href="/static/icon-192.png">
 <title>差旅报销台账</title>
-<link rel="stylesheet" href="/static/style.css?v=9">
+<link rel="stylesheet" href="/static/style.css?v=10">
 </head>
 <body>
 
 <div class="top">
-<div class="brand"><i></i>差旅报销台账 <span class="ver">v1.6.2</span></div>
+<div class="brand"><i></i>差旅报销台账 <span class="ver">v1.6.3</span></div>
   <div class="proj">
     <select id="projSel"></select>
     <button class="btn sm" id="btnNew">+ 新建项目</button>
@@ -195,7 +195,7 @@
 
 <div class="bar">
   <div class="stat" id="stat">未选择项目</div>
-  <span class="verline">v1.6.2 · 2026-12-26</span>
+  <span class="verline">v1.6.3 · 2026-12-28</span>
   <button class="btn" id="btnBuild">写入 Excel</button>
         <button class="btn" id="btnPdf">导出 A5 票据</button>
         <button class="btn" id="btnJson">导出 JSON</button>
@@ -228,7 +228,7 @@
       <button class="ab-tab" data-tab="log">更新日志</button>
     </div>
     <div class="ab-pane" id="paneGuide">
-      <div class="ab-row"><span>版本</span><b>v1.6.2</b></div>
+      <div class="ab-row"><span>版本</span><b>v1.6.3</b></div>
       <div class="ab-row"><span>作者</span><b>zjr</b></div>
       <div class="ab-row"><span>更新</span><b>2026-12-26</b></div>
       <div class="ab-sec"><b>一、新建项目</b><p>顶部「+ 新建项目」填项目名称、费用承担部门、部门、姓名。每个项目一个文件夹，数据互不影响。</p></div>
@@ -258,6 +258,7 @@
     </div>
     <div class="ab-pane" id="paneLog" hidden>
       <ul class="changelog">
+        <li><b>v1.6.3</b> 导出 Excel 列宽自动适配数值/日期列，修复表格显示 ######；同金额但交易时间不同的多笔付款不再判为重复，可分别入账。</li>
         <li><b>v1.6.2</b> OCR 升级为 RapidOCR 3 / PP-OCRv6 small（检测、方向分类、识别完整流程）；复杂背景、倾斜/倒置截图和发票识别更稳，支付金额与订单金额区分更准。</li>
         <li><b>v1.6.1</b> 启用全新应用图标：台账卡片 + 纸飞机 + 金色完成勾章。</li>
         <li><b>v1.6.0</b> Excel 发票及截图页改用 twoCellAnchor（和安卓版一致），排除发票只放付款截图，A5 横竖区域自动缩放。</li>
@@ -296,7 +297,7 @@ window.addEventListener("error", function(e){
   if (el) el.textContent = "页面脚本出错：" + (e.message || "未知") + "（按 Ctrl+Shift+R 强刷一次）";
 });
 </script>
-<script src="/static/app.js?v=9"></script>
+<script src="/static/app.js?v=10"></script>
 <div class="busy" id="busy" hidden><div class="busybox"><i class="spin"></i><b id="busyText">处理中…</b></div></div>
 </body>
 </html>

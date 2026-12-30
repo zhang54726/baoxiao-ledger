@@ -1,9 +1,9 @@
 {
   "app": {
-    "bundleName": "com.example.baoxiao",
-    "vendor": "opensource",
-    "versionCode": 1005005,
-    "versionName": "1.5.5",
+    "bundleName": "com.zjr.baoxiao",
+    "vendor": "zjr",
+    "versionCode": 1005006,
+    "versionName": "1.5.6",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }
